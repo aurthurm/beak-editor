@@ -8,6 +8,7 @@
  * @module
  */
 
+import { blockSignature, paragraphStructureSignature } from '@amusendame/beakblock-ir';
 import type {
   IRBlock,
   IRField,
@@ -18,9 +19,12 @@ import type {
   IRParagraph,
   IRPassthrough,
   IRRevision,
+  IROoxmlOrigin,
+  IROoxmlRunOrigin,
   IRRun,
   IRSdt,
   IRSection,
+  IRSource,
   IRTable,
   IRTableCell,
   IRTableRow,
@@ -30,8 +34,8 @@ import { addLoss, OOXML_PASSTHROUGH_TYPE, type PartContext } from './context';
 import { anyAttr, child, childrenNamed, kids, onOff, parseXml, rAttr, serializeElement, textOf, wAttr, wNum } from './dom';
 import type { LossCode } from './losses';
 import { mimeForPath, readRelationships, readText, toDataUri } from './package';
-import { parseBorder, parseParaProps, parseRunProps, parseShading } from './props';
-import type { NumberingRef, PageSetup, ParagraphStyle, RunProps, StyleSheet, TableProps } from './model';
+import { parseBorder, parseParaProps, parseRunProps, parseShading, unmodelledParaProps, unmodelledRunProps } from './props';
+import type { NumberingRef, PageSetup, ParaProps, ParagraphStyle, RunProps, StyleSheet, TableProps } from './model';
 
 /** Revision date used when a revision carries no `w:date`. */
 const EPOCH_ISO = '1970-01-01T00:00:00.000Z';
@@ -79,6 +83,171 @@ interface InlineState {
   fields: FieldFrame[];
   revision: IRRevision | null;
   link: IRLink | null;
+  /** Imported text pieces of each run, used to build {@link IROoxmlOrigin} run entries. */
+  pieces: Map<IRRun, OriginPiece[]>;
+}
+
+/** One imported text segment of a run and the raw `w:rPr` it came from. */
+interface OriginPiece {
+  text: string;
+  rPr?: string;
+  props: RunProps;
+}
+
+/** Parents whose element children are the body-level elements counted by `IROoxmlOrigin.index`. */
+const BODY_LEVEL_PARENTS: ReadonlySet<string> = new Set(['body', 'hdr', 'ftr']);
+
+/**
+ * Serialises a property element for {@link IROoxmlOrigin}. The `w` and `r` declarations are dropped,
+ * because the exporter's root declares them; other declarations are kept only when the fragment uses
+ * their prefix, so the slice stays small.
+ */
+function rawXml(el: Element | null | undefined): string | undefined {
+  if (!el) return undefined;
+  const xml = serializeElement(el);
+  const end = xml.indexOf('>');
+  const head = xml.slice(0, end + 1);
+  const body = xml.slice(end + 1);
+  const used = new Set<string>();
+  for (const match of body.matchAll(/<\/?([A-Za-z_][\w.-]*):|\s([A-Za-z_][\w.-]*):[\w.-]+=/g)) used.add(match[1] ?? match[2]);
+  const kept = head.replace(/\sxmlns(?::([\w.-]+))?="[^"]*"/g, (decl: string, prefix?: string) =>
+    prefix !== undefined && prefix !== 'w' && prefix !== 'r' && used.has(prefix) ? decl : '',
+  );
+  return kept + body;
+}
+
+/** Passthrough relationship (IR form, derived from `IRPassthrough`). */
+type IRPassthroughRel = NonNullable<IRPassthrough['rels']>[number];
+/** Package part (IR form, derived from `IRPassthrough`). */
+type IRPackagePart = NonNullable<IRPassthrough['parts']>[number];
+/** Package relationship (IR form, derived from `IRPassthrough`). */
+type IRPackageRel = NonNullable<IRPackagePart['rels']>[number];
+
+/** Namespace URI of relationship attributes (`r:id`, `r:embed`, ...). */
+const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+/** Local names of relationship-reference attributes in the `r:` namespace. */
+const REL_REF_ATTRS = new Set(['id', 'embed', 'link', 'dm', 'lo', 'qs', 'cs', 'pict', 'href']);
+
+/** Largest number of package bytes copied into the parts of one passthrough block (50 MB). */
+export const PASSTHROUGH_PARTS_LIMIT = 50 * 1024 * 1024;
+
+/**
+ * Relationship ids referenced by a serialised fragment, in encounter order and without
+ * duplicates. Prefixes bound to the relationships namespace are matched; `r` is assumed
+ * when the fragment declares none.
+ */
+export function relationshipRefIds(xml: string): string[] {
+  const prefixes = new Set<string>();
+  for (const match of xml.matchAll(/xmlns:([\w.-]+)="([^"]*)"/g)) {
+    if (match[2] === REL_NS) prefixes.add(match[1]);
+  }
+  if (prefixes.size === 0) prefixes.add('r');
+  const ids: string[] = [];
+  for (const match of xml.matchAll(/\s([\w.-]+):([\w.-]+)="([^"]*)"/g)) {
+    if (!prefixes.has(match[1]) || !REL_REF_ATTRS.has(match[2])) continue;
+    if (!ids.includes(match[3])) ids.push(match[3]);
+  }
+  return ids;
+}
+
+interface ContentTypeTable {
+  overrides: Map<string, string>;
+  defaults: Map<string, string>;
+}
+
+const contentTypeTables = new WeakMap<Record<string, Uint8Array>, ContentTypeTable>();
+
+/** Reads `[Content_Types].xml` once per package. */
+function contentTypeTable(ctx: PartContext): ContentTypeTable {
+  const cached = contentTypeTables.get(ctx.shared.files);
+  if (cached) return cached;
+  const table: ContentTypeTable = { overrides: new Map(), defaults: new Map() };
+  const xml = readText(ctx.shared.files, '[Content_Types].xml');
+  const doc = xml ? parseXml(xml, ctx.shared.parser) : null;
+  for (const entry of childrenNamed(doc?.documentElement, 'Override')) {
+    const partName = anyAttr(entry, 'PartName');
+    const type = anyAttr(entry, 'ContentType');
+    if (partName && type) table.overrides.set(partName.replace(/^\//, ''), type);
+  }
+  for (const entry of childrenNamed(doc?.documentElement, 'Default')) {
+    const extension = anyAttr(entry, 'Extension');
+    const type = anyAttr(entry, 'ContentType');
+    if (extension && type) table.defaults.set(extension.toLowerCase(), type);
+  }
+  contentTypeTables.set(ctx.shared.files, table);
+  return table;
+}
+
+function contentTypeOf(ctx: PartContext, path: string): string | undefined {
+  const table = contentTypeTable(ctx);
+  const override = table.overrides.get(path);
+  if (override) return override;
+  const dot = path.lastIndexOf('.');
+  return dot >= 0 ? table.defaults.get(path.slice(dot + 1).toLowerCase()) : undefined;
+}
+
+/** Parts collected for one passthrough block, with the bytes counted against the limit. */
+interface PartCollection {
+  parts: Map<string, IRPackagePart>;
+  bytes: number;
+}
+
+/**
+ * Copies a package part into `into`, then every internal part its own `.rels` reaches.
+ * Parts are recorded before their children, so cycles terminate. Returns `false` when the
+ * part is missing or would exceed the byte limit; nothing is recorded for it in that case.
+ */
+function collectPart(ctx: PartContext, path: string, into: PartCollection): boolean {
+  if (into.parts.has(path)) return true;
+  const bytes = ctx.shared.files[path];
+  if (!bytes || into.bytes + bytes.length > PASSTHROUGH_PARTS_LIMIT) return false;
+  into.bytes += bytes.length;
+  const part: IRPackagePart = { path, data: toDataUri('application/octet-stream', bytes).split(',')[1] };
+  const contentType = contentTypeOf(ctx, path);
+  if (contentType) part.contentType = contentType;
+  into.parts.set(path, part);
+
+  const rels: IRPackageRel[] = [];
+  for (const [id, rel] of readRelationships(ctx.shared.files, path, ctx.shared.parser)) {
+    if (rel.external) {
+      rels.push({ id, type: rel.type, target: rel.target, targetMode: 'External' });
+      continue;
+    }
+    if (!collectPart(ctx, rel.target, into)) {
+      addLoss(ctx, 'passthrough-part-missing', `Part ${rel.target} used by ${path} is missing or exceeds the copy limit.`, `p:${ctx.paragraphIndex}`);
+      continue;
+    }
+    rels.push({ id, type: rel.type, target: rel.target });
+  }
+  if (rels.length > 0) part.rels = rels;
+  return true;
+}
+
+/**
+ * Relationships and package parts that a serialised fragment needs. Ids that are not
+ * defined, or parts that are missing, are reported as losses and left out.
+ */
+function collectPassthroughParts(ctx: PartContext, xml: string): { rels: IRPassthroughRel[]; parts: IRPackagePart[] } {
+  const into: PartCollection = { parts: new Map(), bytes: 0 };
+  const rels: IRPassthroughRel[] = [];
+  for (const id of relationshipRefIds(xml)) {
+    const rel = ctx.rels.get(id);
+    if (!rel) {
+      addLoss(ctx, 'passthrough-part-missing', `Relationship ${id} used by preserved content is not defined.`, `p:${ctx.paragraphIndex}`);
+      continue;
+    }
+    if (rel.external) {
+      rels.push({ id, type: rel.type, target: rel.target, targetMode: 'External' });
+      continue;
+    }
+    if (!collectPart(ctx, rel.target, into)) {
+      addLoss(ctx, 'passthrough-part-missing', `Part ${rel.target} used by preserved content is missing or exceeds the copy limit.`, `p:${ctx.paragraphIndex}`);
+      continue;
+    }
+    rels.push({ id, type: rel.type, target: rel.target, part: rel.target });
+  }
+  return { rels, parts: [...into.parts.values()] };
 }
 
 /** Builds a passthrough block for an element the importer cannot model. */
@@ -92,12 +261,19 @@ export function passthroughBlock(
   addLoss(ctx, code, message, `p:${ctx.paragraphIndex}`);
   const xml = serializeElement(el);
   const blockId = ctx.shared.nextId('ooxml');
-  return {
-    type: 'passthrough',
-    xml,
-    preview,
-    source: { blockType: OOXML_PASSTHROUGH_TYPE, blockId, props: { xml, preview } },
-  };
+  const { rels, parts } = collectPassthroughParts(ctx, xml);
+  const props: Record<string, unknown> = { xml, preview };
+  const block: IRPassthrough = { type: 'passthrough', xml, preview };
+  if (rels.length > 0) {
+    props.rels = rels;
+    block.rels = rels;
+  }
+  if (parts.length > 0) {
+    props.parts = parts;
+    block.parts = parts;
+  }
+  block.source = { blockType: OOXML_PASSTHROUGH_TYPE, blockId, props };
+  return block;
 }
 
 function findDescendant(el: Element, local: string): Element | null {
@@ -147,10 +323,11 @@ function emitInline(st: InlineState, item: IRInline): void {
   if (target) target.push(item);
 }
 
-function makeRun(text: string, props: RunProps, st: InlineState): IRRun {
+function makeRun(text: string, props: RunProps, st: InlineState, rPr?: string): IRRun {
   const run: IRRun = { type: 'run', text, props: { ...props } };
   if (st.revision) run.revision = { ...st.revision };
   if (st.link) run.link = { ...st.link };
+  st.pieces.set(run, [{ text, rPr, props: { ...props } }]);
   return run;
 }
 
@@ -308,14 +485,17 @@ function handleAlternate(ac: Element, ctx: PartContext, st: InlineState): void {
 }
 
 function processRun(run: Element, ctx: PartContext, st: InlineState): void {
-  const props = parseRunProps(child(run, 'rPr'));
+  const rPrEl = child(run, 'rPr');
+  const props = parseRunProps(rPrEl);
+  for (const name of unmodelledRunProps(rPrEl)) ctx.shared.unmodelled.run.add(name);
+  const rPrXml = rawXml(rPrEl);
   let buf = '';
 
   const flush = (): void => {
     if (!buf) return;
     const target = sinkOf(st);
     if (target) {
-      target.push(makeRun(buf, props, st));
+      target.push(makeRun(buf, props, st, rPrXml));
       const top = st.fields[st.fields.length - 1];
       if (top && top.phase === 'result' && top.props === null) top.props = props;
     }
@@ -465,7 +645,7 @@ function hasVisibleContent(item: IRInline): boolean {
   return item.type !== 'image';
 }
 
-function mergeRuns(items: IRInline[]): IRInline[] {
+function mergeRuns(items: IRInline[], pieces: Map<IRRun, OriginPiece[]>): IRInline[] {
   const out: IRInline[] = [];
   for (const item of items) {
     const last = out[out.length - 1];
@@ -476,6 +656,7 @@ function mergeRuns(items: IRInline[]): IRInline[] {
       JSON.stringify([last.props, last.revision, last.link]) === JSON.stringify([item.props, item.revision, item.link])
     ) {
       last.text += item.text;
+      pieces.set(last, [...(pieces.get(last) ?? []), ...(pieces.get(item) ?? [])]);
       continue;
     }
     out.push(item);
@@ -483,11 +664,62 @@ function mergeRuns(items: IRInline[]): IRInline[] {
   return out;
 }
 
+/**
+ * Origin of a paragraph for DOCX source fidelity: the raw `w:pPr`, the props parsed from it, its
+ * position in the part, and the character range and raw `w:rPr` of each imported run.
+ */
+function paragraphOrigin(
+  p: Element,
+  ctx: PartContext,
+  props: ParaProps,
+  runs: IRInline[],
+  pieces: Map<IRRun, OriginPiece[]>,
+  pPrEl: Element | null,
+): IROoxmlOrigin {
+  const origin: IROoxmlOrigin = {
+    part: ctx.partPath,
+    paraProps: JSON.parse(JSON.stringify(props)) as ParaProps,
+    text: runs.map(textOfInline).join(''),
+    packageHash: ctx.shared.packageHash,
+    signature: paragraphStructureSignature(runs),
+  };
+  const parent = p.parentElement;
+  if (parent && BODY_LEVEL_PARENTS.has(parent.localName)) origin.index = kids(parent).indexOf(p);
+  const pPr = rawXml(pPrEl);
+  if (pPr !== undefined) origin.pPr = pPr;
+
+  const list: IROoxmlRunOrigin[] = [];
+  let pos = 0;
+  for (const item of runs) {
+    if (item.type === 'run') {
+      let at = pos;
+      for (const piece of pieces.get(item) ?? []) {
+        const end = at + piece.text.length;
+        const last = list[list.length - 1];
+        if (last && last.end === at && last.rPr === piece.rPr) {
+          last.end = end;
+          last.text = `${last.text ?? ''}${piece.text}`;
+        } else {
+          const entry: IROoxmlRunOrigin = { start: at, end, props: piece.props, text: piece.text };
+          if (piece.rPr !== undefined) entry.rPr = piece.rPr;
+          list.push(entry);
+        }
+        at = end;
+      }
+    }
+    pos += textOfInline(item).length;
+  }
+  if (list.length > 0) origin.runs = list;
+  return origin;
+}
+
 /** Converts one `w:p` into a paragraph plus any images and passthroughs it contains. */
 function paragraphBlocks(p: Element, ctx: PartContext): IRBlock[] {
   ctx.paragraphIndex += 1;
-  const props = paragraphProps(child(p, 'pPr'), ctx);
-  const st: InlineState = { out: [], extras: [], fields: [], revision: null, link: null };
+  const pPrEl = child(p, 'pPr');
+  const props = paragraphProps(pPrEl, ctx);
+  for (const name of unmodelledParaProps(pPrEl)) ctx.shared.unmodelled.paragraph.add(name);
+  const st: InlineState = { out: [], extras: [], fields: [], revision: null, link: null, pieces: new Map() };
   walkInline(p, ctx, st);
 
   while (st.fields.length > 0) {
@@ -496,13 +728,18 @@ function paragraphBlocks(p: Element, ctx: PartContext): IRBlock[] {
     for (const item of frame.items) emitInline(st, item);
   }
 
-  const merged = mergeRuns(st.out);
+  const merged = mergeRuns(st.out, st.pieces);
   const images = merged.filter((item): item is IRInlineImage => item.type === 'image');
   const runs = merged.filter((item) => item.type !== 'image');
   const blocks: IRBlock[] = [];
   const hasContent = runs.some(hasVisibleContent);
   if (hasContent || (images.length === 0 && st.extras.length === 0)) {
-    blocks.push({ type: 'paragraph', props, runs });
+    const source: IRSource = {
+      blockType: 'paragraph',
+      blockId: ctx.shared.nextId('p'),
+      ooxml: paragraphOrigin(p, ctx, props, runs, st.pieces, pPrEl),
+    };
+    blocks.push({ type: 'paragraph', props, runs, source });
   }
   for (const image of images) blocks.push({ ...image, type: 'image' } as IRImageBlock);
   blocks.push(...st.extras);
@@ -629,6 +866,40 @@ function sdtBlock(sdt: Element, ctx: PartContext): IRBlock[] {
   if (lock === 'sdtLocked' || lock === 'contentLocked' || lock === 'sdtContentLocked') out.lock = lock;
   else out.lock = null;
   return [out];
+}
+
+/**
+ * Converts a top-level body element and records its origin on every block it produced: the element index,
+ * the number of blocks (`claims`), the package hash and, for non-paragraphs, a signature. Splice export
+ * keeps the original element when all of its blocks are unchanged. Only `word/document.xml` body children
+ * are recorded; nested blocks are kept by their table, content control or paragraph.
+ */
+function topLevelBlocks(el: Element, ctx: PartContext): IRBlock[] {
+  const blocks = blockElement(el, ctx);
+  const parent = el.parentElement;
+  if (blocks.length === 0 || !parent || parent.localName !== 'body' || ctx.partPath !== 'word/document.xml') return blocks;
+  const index = kids(parent).indexOf(el);
+  const claims = blocks.length;
+  for (const block of blocks) {
+    if (block.type === 'paragraph') {
+      if (block.source?.ooxml) {
+        block.source.ooxml.index = index;
+        block.source.ooxml.claims = claims;
+      }
+      continue;
+    }
+    const ooxml: IROoxmlOrigin = { part: ctx.partPath, index, packageHash: ctx.shared.packageHash, claims, signature: blockSignature(block) };
+    if (block.type === 'image') {
+      block.source = { ...(block.source ?? { blockType: 'image', blockId: ctx.shared.nextId('img') }), ooxml };
+    } else if (block.type === 'table') {
+      block.source = { blockType: 'table', blockId: ctx.shared.nextId('tbl'), ...(block.source ?? {}), ooxml };
+    } else if (block.type === 'sdt') {
+      block.source = { blockType: 'controlledSection', blockId: ctx.shared.nextId('sdt'), ...(block.source ?? {}), ooxml };
+    } else if (block.type === 'passthrough' && block.source) {
+      block.source.ooxml = ooxml;
+    }
+  }
+  return blocks;
 }
 
 function blockElement(el: Element, ctx: PartContext): IRBlock[] {
@@ -761,12 +1032,12 @@ export function parseBodySections(body: Element, ctx: PartContext, newId: (prefi
   for (const el of kids(body)) {
     if (el.localName === 'sectPr') continue;
     if (el.localName === 'p' && child(child(el, 'pPr'), 'sectPr')) {
-      pending.push(...paragraphBlocks(el, ctx));
+      pending.push(...topLevelBlocks(el, ctx));
       close(child(child(el, 'pPr'), 'sectPr'), pending);
       pending = [];
       continue;
     }
-    pending.push(...blockElement(el, ctx));
+    pending.push(...topLevelBlocks(el, ctx));
   }
 
   const finalSect = child(body, 'sectPr');

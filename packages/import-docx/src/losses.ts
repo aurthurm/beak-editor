@@ -29,7 +29,10 @@ export type LossCode =
   | 'image-missing'
   | 'numbering-missing'
   | 'numfmt-approximated'
-  | 'part-parse-error';
+  | 'part-parse-error'
+  | 'passthrough-part-missing'
+  | 'run-property-unmodelled'
+  | 'paragraph-property-unmodelled';
 
 /** A single loss found while importing. */
 export interface LossReport {
@@ -59,4 +62,16 @@ export const LOSS_CODES: Readonly<Record<LossCode, { severity: LossSeverity; des
   'numbering-missing': { severity: 'info', description: 'Paragraph references a numbering instance that is not defined.' },
   'numfmt-approximated': { severity: 'info', description: 'Unsupported number format approximated as decimal.' },
   'part-parse-error': { severity: 'error', description: 'A package part is not well-formed XML and was skipped.' },
+  'run-property-unmodelled': {
+    severity: 'info',
+    description: 'Run properties the editor does not model are kept in source.ooxml and written back on DOCX export.',
+  },
+  'paragraph-property-unmodelled': {
+    severity: 'info',
+    description: 'Paragraph properties the editor does not model are kept in source.ooxml and written back on DOCX export.',
+  },
+  'passthrough-part-missing': {
+    severity: 'warning',
+    description: 'A relationship or package part needed by a passthrough block is missing or too large to copy; the reference is not kept.',
+  },
 };

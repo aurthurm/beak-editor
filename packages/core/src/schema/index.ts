@@ -42,6 +42,7 @@ export {
   FIELD_TYPES,
   officeParagraphAttrs,
   OFFICE_PARAGRAPH_ATTR_NAMES,
+  OPAQUE_BLOCK_PROPS,
 } from './nodes';
 export type {
   TextAlignment,

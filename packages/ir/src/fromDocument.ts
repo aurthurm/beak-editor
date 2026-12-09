@@ -29,6 +29,9 @@ import type {
   IRHeaderFooterSet,
   IRIcon,
   IRImageBlock,
+  IRPackagePart,
+  IRPassthrough,
+  IRPassthroughRel,
   IRInline,
   IRListMembership,
   IRParagraph,
@@ -42,7 +45,22 @@ import type {
   IRTableRow,
   IRWarning,
 } from './types';
-import { IR_VERSION, MAX_NUMBERING_LEVEL } from './types';
+import { IR_VERSION, MAX_NUMBERING_LEVEL, OOXML_PROP } from './types';
+import type { IROoxmlOrigin } from './types';
+
+/** True when a block prop holds a DOCX origin object (see {@link IROoxmlOrigin}). */
+function isOoxmlOrigin(value: unknown): value is IROoxmlOrigin {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as IROoxmlOrigin).part === 'string';
+}
+
+/**
+ * Splits the DOCX origin (`ooxml` prop) out of block props. Returns the remaining props and a copy of
+ * the origin, when one is present.
+ */
+function splitOoxml(props: Record<string, unknown>): { props: Record<string, unknown>; ooxml?: IROoxmlOrigin } {
+  const { [OOXML_PROP]: value, ...rest } = props;
+  return isOoxmlOrigin(value) ? { props: rest, ooxml: cloneValue(value) } : { props: rest };
+}
 
 /** The subset of a core block registry used during conversion. */
 export interface BlockRegistryLike {
@@ -327,6 +345,9 @@ export function convertBlocks(blocks: readonly Block[] | undefined, ctx: Convert
   return out;
 }
 
+/** Block type of preserved OOXML content (the editor's `ooxmlPassthrough` block). */
+const OOXML_PASSTHROUGH_BLOCK = 'ooxmlPassthrough';
+
 function convertBlock(block: Block, ctx: ConvertContext): IRBlock[] {
   if (LIST_TYPES.has(block.type)) {
     return convertList(block, 0, ctx);
@@ -340,6 +361,11 @@ function convertBlock(block: Block, ctx: ConvertContext): IRBlock[] {
       return [convertSdt(block, ctx)];
     case 'image':
       return [convertImage(block)];
+    case OOXML_PASSTHROUGH_BLOCK:
+      if (typeof (block.props as Record<string, unknown> | undefined)?.xml === 'string') {
+        return [convertPassthrough(block)];
+      }
+      break;
     default:
       break;
   }
@@ -469,11 +495,13 @@ function convertParagraph(block: Block): IRParagraph {
     paraProps.align = props.textAlign as Alignment;
   }
 
+  const { [OOXML_PROP]: ooxml, ...sourceProps } = props;
   const source: IRSource = {
     blockType: block.type,
     blockId: block.id,
-    props: cloneValue(props),
+    props: cloneValue(sourceProps),
   };
+  if (isOoxmlOrigin(ooxml)) source.ooxml = cloneValue(ooxml);
   if (block.children && block.children.length > 0) {
     source.raw = { children: cloneValue(block.children) };
   }
@@ -505,12 +533,14 @@ function convertParagraph(block: Block): IRParagraph {
 }
 
 function convertImage(block: Block): IRImageBlock {
-  const props = (block.props ?? {}) as Record<string, unknown>;
+  const split = splitOoxml((block.props ?? {}) as Record<string, unknown>);
+  const props = split.props;
   const image: IRImageBlock = {
     type: 'image',
     src: String(props.src ?? ''),
     source: { blockType: block.type, blockId: block.id, props: cloneValue(props) },
   };
+  if (split.ooxml && image.source) image.source.ooxml = split.ooxml;
   if (typeof props.width === 'number' && props.width > 0) {
     image.widthPt = props.width * PT_PER_PX;
   }
@@ -521,7 +551,8 @@ function convertImage(block: Block): IRImageBlock {
 }
 
 function convertSdt(block: Block, ctx: ConvertContext): IRSdt {
-  const props = (block.props ?? {}) as Record<string, unknown>;
+  const split = splitOoxml((block.props ?? {}) as Record<string, unknown>);
+  const props = split.props;
   const tag = typeof props.sectionId === 'string' && props.sectionId ? props.sectionId : block.id;
   const sdt: IRSdt = {
     type: 'sdt',
@@ -529,6 +560,7 @@ function convertSdt(block: Block, ctx: ConvertContext): IRSdt {
     blocks: convertBlocks(block.children, ctx),
     source: { blockType: block.type, blockId: block.id, props: cloneValue(props) },
   };
+  if (split.ooxml && sdt.source) sdt.source.ooxml = split.ooxml;
   if (typeof props.title === 'string') {
     sdt.alias = props.title;
   }
@@ -538,6 +570,24 @@ function convertSdt(block: Block, ctx: ConvertContext): IRSdt {
     sdt.lock = null;
   }
   return sdt;
+}
+
+/**
+ * Converts an `ooxmlPassthrough` block back to an IR passthrough. `rels` and `parts`
+ * are carried in the block props when the importer collected them.
+ */
+function convertPassthrough(block: Block): IRPassthrough {
+  const split = splitOoxml((block.props ?? {}) as Record<string, unknown>);
+  const props = split.props;
+  const passthrough: IRPassthrough = {
+    type: 'passthrough',
+    xml: String(props.xml ?? ''),
+    source: { blockType: block.type, blockId: block.id, props: cloneValue(props), ...(split.ooxml ? { ooxml: split.ooxml } : {}) },
+  };
+  if (typeof props.preview === 'string') passthrough.preview = props.preview;
+  if (Array.isArray(props.rels)) passthrough.rels = cloneValue(props.rels) as IRPassthroughRel[];
+  if (Array.isArray(props.parts)) passthrough.parts = cloneValue(props.parts) as IRPackagePart[];
+  return passthrough;
 }
 
 function convertUnknown(block: Block, ctx: ConvertContext): IRBlock {
@@ -677,7 +727,8 @@ export function convertTable(table: Block, ctx: ConvertContext): IRTable {
     });
   }
 
-  const props = (table.props ?? {}) as Record<string, unknown>;
+  const split = splitOoxml((table.props ?? {}) as Record<string, unknown>);
+  const props = split.props;
   const tableProps: IRTable['props'] = compact({
     styleId: typeof props.styleId === 'string' ? props.styleId : undefined,
     widthMode: typeof props.widthMode === 'string' ? (props.widthMode as IRTable['props']['widthMode']) : undefined,
@@ -690,7 +741,7 @@ export function convertTable(table: Block, ctx: ConvertContext): IRTable {
     props: tableProps,
     grid: computeGrid(columnCount, widthsPx),
     rows,
-    source: { blockType: table.type, blockId: table.id, props: cloneValue(props) },
+    source: { blockType: table.type, blockId: table.id, props: cloneValue(props), ...(split.ooxml ? { ooxml: split.ooxml } : {}) },
   };
 }
 

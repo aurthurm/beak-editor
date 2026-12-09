@@ -7,7 +7,7 @@
  * @module
  */
 
-import { child, childrenNamed, onOff, wAttr, wNum } from './dom';
+import { child, childrenNamed, kids, onOff, wAttr, wNum } from './dom';
 import type { BorderSpec, ParaProps, RunProps, TabStop } from './model';
 
 /** Converts twips to points. */
@@ -160,6 +160,83 @@ export function parseRunProps(rPr: Element | null | undefined): RunProps {
   if (fill && fill !== 'auto') out.shading = `#${fill.replace(/^#/, '')}`;
 
   return out;
+}
+
+/** Child elements of `w:rPr` that {@link parseRunProps} reads (attributes are checked separately). */
+const MODELLED_RUN_CHILDREN: ReadonlySet<string> = new Set([
+  'rStyle',
+  'rFonts',
+  'b',
+  'i',
+  'strike',
+  'dstrike',
+  'u',
+  'vertAlign',
+  'color',
+  'sz',
+  'szCs',
+  'highlight',
+  'shd',
+]);
+
+/** Child elements of `w:pPr` that {@link parseParaProps} reads, plus `sectPr`, which the section logic owns. */
+const MODELLED_PARA_CHILDREN: ReadonlySet<string> = new Set([
+  'pStyle',
+  'keepNext',
+  'keepLines',
+  'pageBreakBefore',
+  'widowControl',
+  'numPr',
+  'tabs',
+  'spacing',
+  'ind',
+  'jc',
+  'sectPr',
+]);
+
+/** True when a modelled run property element carries attributes the editor does not model. */
+function partlyModelledRun(el: Element, name: string): boolean {
+  switch (name) {
+    case 'u':
+      return !['single', 'none'].includes(wAttr(el, 'val') ?? 'single');
+    case 'rFonts': {
+      const ascii = wAttr(el, 'ascii') ?? wAttr(el, 'hAnsi');
+      const eastAsia = wAttr(el, 'eastAsia');
+      const cs = wAttr(el, 'cs');
+      const themed = ['asciiTheme', 'hAnsiTheme', 'eastAsiaTheme', 'cstheme'].some((attr) => wAttr(el, attr) !== null);
+      return themed || (eastAsia !== null && eastAsia !== ascii) || (cs !== null && cs !== ascii);
+    }
+    case 'color':
+      return ['themeColor', 'themeShade', 'themeTint'].some((attr) => wAttr(el, attr) !== null);
+    case 'shd':
+      return wAttr(el, 'themeFill') !== null;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Names of the child elements of a `w:rPr` that the editor does not model, including modelled
+ * elements whose attributes are only partly modelled (for example `w:u w:val="double"`).
+ */
+export function unmodelledRunProps(rPr: Element | null | undefined): string[] {
+  const names = new Set<string>();
+  for (const el of kids(rPr)) {
+    const name = el.localName;
+    if (!MODELLED_RUN_CHILDREN.has(name) || partlyModelledRun(el, name)) names.add(name);
+  }
+  return [...names];
+}
+
+/** Names of the child elements of a `w:pPr` that the editor does not model (`w:rPr`, `w:pPrChange`, ...). */
+export function unmodelledParaProps(pPr: Element | null | undefined): string[] {
+  const names = new Set<string>();
+  for (const el of kids(pPr)) {
+    const name = el.localName;
+    if (!MODELLED_PARA_CHILDREN.has(name)) names.add(name);
+    else if (name === 'jc' && !ALIGN[wAttr(el, 'val') ?? '']) names.add(name);
+  }
+  return [...names];
 }
 
 const BORDER_STYLE: Record<string, BorderSpec['style']> = {

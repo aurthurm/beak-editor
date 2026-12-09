@@ -60,22 +60,42 @@ export const CONTENT_TYPES = {
   rels: 'application/vnd.openxmlformats-package.relationships+xml',
 } as const;
 
-/** A relationship part builder. Ids are sequential and repeated targets reuse their id. */
+/**
+ * A relationship part builder. Ids are sequential and repeated targets reuse their id.
+ *
+ * @param firstId Number of the first generated id (`rId<firstId>`). Splice export starts above the ids
+ * of the base package so that the generated relationships do not collide with it.
+ */
 export class Rels {
   private readonly entries: Array<{ id: string; type: string; target: string; external: boolean }> = [];
+
+  constructor(private readonly firstId = 1) {}
 
   /** Adds a relationship and returns its id. */
   add(type: string, target: string, external = false): string {
     const existing = this.entries.find((entry) => entry.type === type && entry.target === target && entry.external === external);
     if (existing) return existing.id;
-    const id = `rId${this.entries.length + 1}`;
+    const id = `rId${this.firstId + this.entries.length}`;
     this.entries.push({ id, type, target, external });
     return id;
   }
 
-  /** Serialises the `.rels` part. */
-  toXml(): string {
-    const items = this.entries
+  /**
+   * Adds a relationship with a fixed id, for parts whose own XML refers to their ids (copied
+   * package parts). Do not mix with {@link Rels.add} on the same part: sequential ids could clash.
+   */
+  addWithId(id: string, type: string, target: string, external = false): void {
+    this.entries.push({ id, type, target, external });
+  }
+
+  /** `true` when the part has no relationships (the `.rels` part is then omitted). */
+  isEmpty(): boolean {
+    return this.entries.length === 0;
+  }
+
+  /** The `Relationship` elements of this part, without the enclosing `Relationships` element. */
+  inner(): string {
+    return this.entries
       .map((entry) =>
         element('Relationship', {
           Id: entry.id,
@@ -85,7 +105,11 @@ export class Rels {
         })
       )
       .join('');
-    return `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items}</Relationships>`;
+  }
+
+  /** Serialises the `.rels` part. */
+  toXml(): string {
+    return `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${this.inner()}</Relationships>`;
   }
 }
 

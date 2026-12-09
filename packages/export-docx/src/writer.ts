@@ -13,6 +13,7 @@ import type {
   IRBlock,
   IRDocument,
   IRField,
+  IROoxmlOrigin,
   IRHeaderFooterSet,
   IRImageBlock,
   IRInline,
@@ -30,6 +31,8 @@ import type {
   IRTableRow,
 } from '@amusendame/beakblock-ir';
 
+import { alignText, originOffsetsOf } from './alignment';
+import type { TextAlignment } from './alignment';
 import {
   bordersXml,
   createFontResolver,
@@ -53,6 +56,7 @@ import {
   fontTableXml,
 } from './parts';
 import type { NumberingMaps } from './parts';
+import { mergeParagraphProps, mergeRunProps, unexportedRunChildren } from './sourceMerge';
 import type { BorderSpec, ExportLoss, ExportLossCode } from './types';
 import { checkFragment, element, escapeXml, emu, valEl } from './xml';
 
@@ -71,12 +75,22 @@ export interface HeaderFooterPart {
   kind: 'header' | 'footer';
 }
 
+/** A package part copied from a passthrough block, written under a non-colliding path. */
+export interface PassthroughPartOutput {
+  path: string;
+  data: Uint8Array;
+  contentType: string;
+  /** Relationships of the copied part, when it has any. */
+  rels?: { path: string; xml: string };
+}
+
 /** Everything the writer produces for one document. */
 export interface WriterOutput {
   document: string;
   documentRels: Rels;
   parts: HeaderFooterPart[];
   media: MediaPart[];
+  passthroughParts: PassthroughPartOutput[];
   styles: string;
   numbering: string;
   settings: string;
@@ -84,13 +98,66 @@ export interface WriterOutput {
   losses: ExportLoss[];
 }
 
+/**
+ * Settings used by splice export (`spliceDocx`) so that generated parts fit into an existing package.
+ * Not part of the public API.
+ */
+export interface SpliceWriterOptions {
+  /** Number of the first generated relationship id (`rId<n>`), above the ids of the base package. */
+  relationshipStart: number;
+  /** Part paths already used by the base package. Generated parts never take these names. */
+  reservedPaths: ReadonlySet<string>;
+  /** First value of the id counters (bookmarks, revisions, content controls, drawings). */
+  firstId: number;
+  /** Numbering ids that match the base package's `numbering.xml`. */
+  numbering: NumberingMaps;
+  /** Hash of the base package. Origins recorded for another package are not used. */
+  packageHash: string;
+}
+
 /** Options accepted by the writer. */
 export interface WriterOptions {
   fontMap?: Record<string, string>;
+  /** Splice export settings. Absent for a full export, which keeps the default output. */
+  splice?: SpliceWriterOptions;
+}
+
+/** Origin of a paragraph's runs, with the paragraph's block id for loss reports. */
+interface RunSource {
+  origin: IROoxmlOrigin;
+  blockId?: string;
+  /** Offset of the run in the paragraph's current plain text. */
+  start: number;
+  /** Alignment of the current text with the text the origin was read from. */
+  align: TextAlignment;
+}
+
+/** The text an origin was read from (its recorded text, else the text of its runs). */
+function originalTextOf(origin: IROoxmlOrigin): string {
+  return origin.text ?? (origin.runs ?? []).map((piece) => piece.text ?? '').join('');
+}
+
+/**
+ * Plain text of an inline item. Offsets of imported runs are counted with the same rule in the
+ * importer (`textOfInline`): a line break is one character.
+ */
+export function plainText(item: IRInline): string {
+  switch (item.type) {
+    case 'run':
+      return item.text;
+    case 'field':
+      return item.cachedText;
+    case 'break':
+      return item.kind === 'line' ? '\n' : '';
+    case 'icon':
+      return item.symbol;
+    default:
+      return '';
+  }
 }
 
 /** Fallback page setup for documents without sections (A4, one-inch margins). */
-const DEFAULT_SECTION: IRSection = {
+export const DEFAULT_SECTION: IRSection = {
   id: 'default',
   pageSetup: {
     size: { widthTwips: 11906, heightTwips: 16838 },
@@ -194,6 +261,87 @@ function limsInstruction(instr: string): string {
   return match ? `DOCVARIABLE ${LIMS_VARIABLE_PREFIX}${match[1]}${match[2]}` : instr;
 }
 
+/** Package part (IR form, derived from `IRPassthrough`). */
+type IRPackagePart = NonNullable<IRPassthrough['parts']>[number];
+
+/** Relationship-reference attributes (in the `r:` namespace) that a passthrough fragment can carry. */
+const REL_REF_ATTRS = new Set(['id', 'embed', 'link', 'dm', 'lo', 'qs', 'cs', 'pict', 'href']);
+
+/** Namespace URI of relationship attributes. */
+const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+/** Paths the writer generates itself. Passthrough parts that would collide with them are renamed. */
+const GENERATED_PATH =
+  /^(\[Content_Types\]\.xml$|_rels\/|docProps\/|word\/_rels\/|word\/(document|styles|numbering|settings|fontTable)\.xml$|word\/(header|footer)\d+\.xml$|word\/media\/)/;
+
+/** Prefixes bound to the relationships namespace in a fragment (`r` when none is declared). */
+function relationshipPrefixes(xml: string): Set<string> {
+  const prefixes = new Set<string>();
+  for (const match of xml.matchAll(/xmlns:([\w.-]+)="([^"]*)"/g)) {
+    if (match[2] === REL_NS) prefixes.add(match[1]);
+  }
+  if (prefixes.size === 0) prefixes.add('r');
+  return prefixes;
+}
+
+/** Relationship ids referenced by a fragment, in encounter order and without duplicates. */
+export function relationshipRefIds(xml: string): string[] {
+  const prefixes = relationshipPrefixes(xml);
+  const ids: string[] = [];
+  for (const match of xml.matchAll(/\s([\w.-]+):([\w.-]+)="([^"]*)"/g)) {
+    if (!prefixes.has(match[1]) || !REL_REF_ATTRS.has(match[2])) continue;
+    if (!ids.includes(match[3])) ids.push(match[3]);
+  }
+  return ids;
+}
+
+/** Rewrites relationship-reference attribute values according to `renamed`. Unmapped values are kept. */
+function renameRelationshipRefs(xml: string, renamed: Map<string, string>): string {
+  if (renamed.size === 0) return xml;
+  const prefixes = relationshipPrefixes(xml);
+  return xml.replace(/(\s)([\w.-]+):([\w.-]+)="([^"]*)"/g, (whole, space: string, prefix: string, name: string, value: string) => {
+    if (!prefixes.has(prefix) || !REL_REF_ATTRS.has(name)) return whole;
+    const next = renamed.get(value);
+    return next === undefined ? whole : `${space}${prefix}:${name}="${next}"`;
+  });
+}
+
+/** Target of `to` relative to the directory `fromDir` (both package paths, no leading slash). */
+export function relativeTarget(fromDir: string, to: string): string {
+  const from = fromDir.split('/').filter(Boolean);
+  const dest = to.split('/').filter(Boolean);
+  let shared = 0;
+  while (shared < from.length && shared < dest.length - 1 && from[shared] === dest[shared]) shared += 1;
+  const up = from.slice(shared).map(() => '..');
+  return [...up, ...dest.slice(shared)].join('/');
+}
+
+/** Relationships part path for a package part, e.g. `word/charts/_rels/chart1.xml.rels`. */
+function relsPathOf(path: string): string {
+  const slash = path.lastIndexOf('/');
+  const dir = slash >= 0 ? path.slice(0, slash) : '';
+  const name = slash >= 0 ? path.slice(slash + 1) : path;
+  return dir ? `${dir}/_rels/${name}.rels` : `_rels/${name}.rels`;
+}
+
+/** Directory of a package path (empty for the package root). */
+function dirOf(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash >= 0 ? path.slice(0, slash) : '';
+}
+
+/** A passthrough part copied into the output. `rels` is filled once its own relationships are written. */
+interface PassthroughCopy {
+  /** Path in the source package. */
+  source: string;
+  /** Base64 bytes, as in the IR, used to tell apart parts that share a source path. */
+  data: string;
+  /** Path in the output package. */
+  path: string;
+  contentType: string;
+  rels?: Rels;
+}
+
 /** Stable key identifying a hyperlink target. */
 function linkKey(link: IRLink): string {
   return `${link.href}|${link.title ?? ''}|${link.target ?? ''}`;
@@ -214,21 +362,27 @@ export class DocxWriter {
 
   private readonly fonts: FontResolver;
   private readonly maps: NumberingMaps;
-  private readonly bodyRels = new Rels();
+  private readonly bodyRels: Rels;
   private rels: Rels;
   private readonly media = new Map<string, MediaEntry>();
-  private readonly mediaParts: MediaPart[] = [];
-  private readonly parts: HeaderFooterPart[] = [];
+  /** Embedded media generated by this run. */
+  readonly mediaParts: MediaPart[] = [];
+  /** Header and footer parts generated by this run. */
+  readonly parts: HeaderFooterPart[] = [];
   private readonly revisionIds = new Map<string, number>();
+  private readonly reserved: ReadonlySet<string>;
+  private readonly splice?: SpliceWriterOptions;
+  /** Package parts copied from passthrough blocks, in the order they were written. */
+  private readonly passthroughCopies: PassthroughCopy[] = [];
   /** Bookmark names available in the document (paragraphs with a source id). */
   private readonly anchors = new Set<string>();
   /** Bookmark names targeted by REF fields. */
   private readonly referenced = new Set<string>();
   private readonly emittedBookmarks = new Set<string>();
-  private nextRevisionId = 1;
-  private nextBookmarkId = 1;
-  private nextSdtId = FIRST_SDT_ID;
-  private nextDrawingId = 1;
+  private nextRevisionId: number;
+  private nextBookmarkId: number;
+  private nextSdtId: number;
+  private nextDrawingId: number;
   private headerCount = 0;
   private footerCount = 0;
 
@@ -237,7 +391,15 @@ export class DocxWriter {
     options: WriterOptions = {}
   ) {
     this.fonts = createFontResolver(options.fontMap);
-    this.maps = numberingMaps(ir.numbering);
+    this.splice = options.splice;
+    this.maps = options.splice?.numbering ?? numberingMaps(ir.numbering);
+    this.reserved = options.splice?.reservedPaths ?? new Set<string>();
+    this.bodyRels = new Rels(options.splice?.relationshipStart ?? 1);
+    const firstId = options.splice?.firstId ?? 1;
+    this.nextRevisionId = firstId;
+    this.nextBookmarkId = firstId;
+    this.nextSdtId = Math.max(FIRST_SDT_ID, firstId);
+    this.nextDrawingId = firstId;
     this.rels = this.bodyRels;
     for (const section of ir.sections) {
       this.scan(section.body);
@@ -248,6 +410,32 @@ export class DocxWriter {
         }
       }
     }
+  }
+
+  /**
+   * Serialises one top-level or nested block for splice export. `sectPr` is written into the block when it
+   * is a paragraph (or an image paragraph); `consumed` reports whether it was.
+   */
+  blockXml(block: IRBlock, sectPr?: string): { xml: string; consumed: boolean } {
+    const result = this.block(block, sectPr);
+    return { xml: result.xml, consumed: result.consumed };
+  }
+
+  /** Relationships of `word/document.xml` generated by this run (ids above the splice start, when set). */
+  get documentRels(): Rels {
+    return this.bodyRels;
+  }
+
+  /** The `w:sectPr` of a section. Registers the header and footer parts it references. */
+  sectionXml(section: IRSection): string {
+    return this.sectPr(section);
+  }
+
+  /** Origin of a paragraph when it may be reused, or `undefined` (splice export ignores other packages). */
+  private usableOrigin(origin: IROoxmlOrigin | undefined): IROoxmlOrigin | undefined {
+    if (!origin) return undefined;
+    if (this.splice && origin.packageHash !== this.splice.packageHash) return undefined;
+    return origin;
   }
 
   /** Writes every part for the document. */
@@ -277,6 +465,7 @@ export class DocxWriter {
       documentRels: this.bodyRels,
       parts: this.parts,
       media: this.mediaParts,
+      passthroughParts: this.passthroughOutput(),
       styles,
       numbering,
       settings: settingsXml(evenAndOdd),
@@ -366,9 +555,13 @@ export class DocxWriter {
       );
     }
     const numPr = this.numPr(p.props.numbering, blockId);
-    const inner = paragraphPropsInner(p.props, { pStyle: p.props.styleId, numPr });
+    const origin = this.usableOrigin(p.source?.ooxml);
+    // With an original `w:pPr`, only the edited properties are rewritten; otherwise the props are generated.
+    const merged = origin ? mergeParagraphProps(origin, p.props, { numPr, sectPr: sectPr ?? '' }) : null;
+    const props = merged ?? pPr(paragraphPropsInner(p.props, { pStyle: p.props.styleId, numPr }) + (sectPr ?? ''));
     const bookmark = this.bookmark(blockId);
-    return `<w:p>${pPr(inner + (sectPr ?? ''))}${bookmark.start}${this.inlines(p.runs)}${bookmark.end}</w:p>`;
+    const source = origin ? { origin, blockId } : undefined;
+    return `<w:p>${props}${bookmark.start}${this.inlines(p.runs, source)}${bookmark.end}</w:p>`;
   }
 
   private numPr(ref: IRParagraph['props']['numbering'], blockId?: string): string {
@@ -422,8 +615,12 @@ export class DocxWriter {
     });
   }
 
-  private inlines(items: IRInline[]): string {
+  private inlines(items: IRInline[], source?: { origin: IROoxmlOrigin; blockId?: string }): string {
     let out = '';
+    let offset = 0;
+    const converted = this.inlinesAsRuns(items);
+    const plain = converted.map(plainText).join('');
+    const align = source ? alignText(originalTextOf(source.origin), plain) : undefined;
     let openLink: string | null = null;
     let openRevision: string | null = null;
     let revisionClose = '';
@@ -439,7 +636,9 @@ export class DocxWriter {
       openLink = null;
     };
 
-    for (const item of this.inlinesAsRuns(items)) {
+    for (const item of converted) {
+      const start = offset;
+      offset += plainText(item).length;
       if (item.type === 'run') {
         const nextLink = item.link && item.link.href ? linkKey(item.link) : null;
         if (nextLink !== openLink) {
@@ -460,7 +659,11 @@ export class DocxWriter {
             revisionClose = opened.close;
           }
         }
-        out += this.runXml(item, item.revision?.kind === 'delete');
+        out += this.runsXml(
+          item,
+          item.revision?.kind === 'delete',
+          source && align ? { origin: source.origin, blockId: source.blockId, start, align } : undefined,
+        );
       } else {
         closeRevision();
         closeLink();
@@ -493,9 +696,9 @@ export class DocxWriter {
     };
   }
 
-  private runXml(run: IRRun, deleted = false): string {
+  private runXml(run: IRRun, deleted = false, source?: RunSource): string {
     if (!run.text) return '';
-    const props = rPr(runPropsInner(run.props, this.fonts, { rStyle: run.props.styleId }));
+    const props = this.runProperties(run, source);
     const textTag = deleted ? 'w:delText' : 'w:t';
     const content = run.text
       .split(/(\t|\n)/)
@@ -507,6 +710,62 @@ export class DocxWriter {
       })
       .join('');
     return `<w:r>${props}${content}</w:r>`;
+  }
+
+  /**
+   * Serialises a run. When its characters come from imported runs with different `w:rPr` markup, the run is
+   * split at those boundaries (the editor merges adjacent runs whose props match, even when their unmodelled
+   * markup differs), so each part keeps its own original markup.
+   */
+  private runsXml(run: IRRun, deleted: boolean, source?: RunSource): string {
+    if (!source || run.text.length === 0) return this.runXml(run, deleted, source);
+    const pieces = source.origin.runs ?? [];
+    const offsets = originOffsetsOf(source.align, source.start, source.start + run.text.length);
+    const keyOf = (at: number): string => {
+      const piece = pieces.find((candidate) => candidate.start <= at && at < candidate.end);
+      return piece === undefined ? '\u0000' : `${piece.start}|${piece.rPr ?? ''}`;
+    };
+    const keys = offsets.map(keyOf);
+    const segments: Array<{ from: number; to: number }> = [];
+    let from = 0;
+    for (let i = 1; i <= run.text.length; i += 1) {
+      if (i === run.text.length || keys[i] !== keys[from]) {
+        segments.push({ from, to: i });
+        from = i;
+      }
+    }
+    if (segments.length === 1) return this.runXml(run, deleted, source);
+    return segments
+      .map(({ from: a, to: b }) => this.runXml({ ...run, text: run.text.slice(a, b) }, deleted, { ...source, start: source.start + a }))
+      .join('');
+  }
+
+  /**
+   * `w:rPr` of a run. Each character of the run is mapped back to the imported text (see `alignText`), so
+   * text edited inside a paragraph keeps the markup of the runs around it. When the run's characters lie in
+   * imported runs that share one original `w:rPr`, that markup is kept and only the edited properties are
+   * rewritten. Otherwise the properties are generated from the IR; a run that straddles imported runs with
+   * different markup also reports what is lost.
+   */
+  private runProperties(run: IRRun, source?: RunSource): string {
+    const generated = (): string => rPr(runPropsInner(run.props, this.fonts, { rStyle: run.props.styleId }));
+    if (!source) return generated();
+    const offsets = originOffsetsOf(source.align, source.start, source.start + run.text.length);
+    const pieces = (source.origin.runs ?? []).filter((piece) => offsets.some((at) => piece.start <= at && at < piece.end));
+    if (pieces.length === 0) return generated();
+    if (new Set(pieces.map((piece) => piece.rPr ?? '')).size > 1) {
+      const lost = [...new Set(pieces.flatMap((piece) => unexportedRunChildren(piece.rPr)))];
+      if (lost.length > 0) {
+        this.loss(
+          'run-property-dropped',
+          `Run "${run.text.slice(0, 20)}" straddles imported runs with different formatting; its formatting was generated and these unmodelled properties were not written: ${lost.join(', ')}`,
+          source.blockId,
+          'warning',
+        );
+      }
+      return generated();
+    }
+    return mergeRunProps(pieces[0], run.props, this.fonts) ?? generated();
   }
 
   private inlineNonRun(item: Exclude<IRInline, IRRun>): string {
@@ -627,9 +886,106 @@ export class DocxWriter {
     return `<w:sdt><w:sdtPr>${pr}</w:sdtPr><w:sdtContent>${this.blockSequence(block.blocks)}</w:sdtContent></w:sdt>`;
   }
 
+  /**
+   * Gives the relationship references of a passthrough fragment fresh ids in the current part, and copies
+   * the parts they reach. A reference with no definition in the block is reported and kept as written.
+   */
+  private linkPassthroughRels(xml: string, block: IRPassthrough): string {
+    const ids = relationshipRefIds(xml);
+    if (ids.length === 0) return xml;
+    const blockId = block.source?.blockId;
+    const defined = new Map((block.rels ?? []).map((rel) => [rel.id, rel]));
+    const parts = new Map((block.parts ?? []).map((part) => [part.path, part]));
+    const renamed = new Map<string, string>();
+    for (const id of ids) {
+      const rel = defined.get(id);
+      if (!rel) {
+        this.loss('passthrough-dangling-reference', `Relationship ${id} used by preserved content has no definition; the reference was kept as written`, blockId, 'warning');
+        continue;
+      }
+      if (rel.targetMode === 'External') {
+        renamed.set(id, this.rels.add(rel.type, rel.target, true));
+        continue;
+      }
+      const part = parts.get(rel.part ?? rel.target);
+      const path = part ? this.copyPassthroughPart(part, parts) : null;
+      if (path === null) {
+        this.loss('passthrough-dangling-reference', `Relationship ${id} used by preserved content has no part in the block; the reference was kept as written`, blockId, 'warning');
+        continue;
+      }
+      renamed.set(id, this.rels.add(rel.type, relativeTarget('word', path), false));
+    }
+    return renameRelationshipRefs(xml, renamed);
+  }
+
+  /**
+   * Writes a package part and, recursively, the parts its own relationships reach. Returns the output path.
+   * Parts are registered before their relationships are followed, so cycles terminate.
+   */
+  private copyPassthroughPart(part: IRPackagePart, parts: Map<string, IRPackagePart>): string | null {
+    const known = this.passthroughCopies.find((copy) => copy.source === part.path && copy.data === part.data);
+    if (known) return known.path;
+    const copy: PassthroughCopy = {
+      source: part.path,
+      data: part.data,
+      path: this.allocatePassthroughPath(part.path),
+      contentType: part.contentType ?? 'application/octet-stream',
+    };
+    this.passthroughCopies.push(copy);
+
+    const rels = new Rels();
+    for (const rel of part.rels ?? []) {
+      if (rel.targetMode === 'External') {
+        rels.addWithId(rel.id, rel.type, rel.target, true);
+        continue;
+      }
+      const target = parts.get(rel.target);
+      const targetPath = target ? this.copyPassthroughPart(target, parts) : null;
+      if (targetPath === null) {
+        this.loss('passthrough-dangling-reference', `Relationship ${rel.id} of ${part.path} has no part in the block; it was dropped`, undefined, 'warning');
+        continue;
+      }
+      rels.addWithId(rel.id, rel.type, relativeTarget(dirOf(copy.path), targetPath), false);
+    }
+    copy.rels = rels;
+    return copy.path;
+  }
+
+  /** A path for a copied part: its source path if free, otherwise the first free `name_N.ext`. */
+  private allocatePassthroughPath(source: string): string {
+    const taken = (path: string) =>
+      GENERATED_PATH.test(path) ||
+      this.reserved.has(path) ||
+      this.passthroughCopies.some((copy) => copy.path === path) ||
+      this.mediaParts.some((media) => media.path === path);
+    const slash = source.lastIndexOf('/');
+    const dot = source.lastIndexOf('.');
+    const hasExt = dot > slash;
+    const stem = hasExt ? source.slice(0, dot) : source;
+    const ext = hasExt ? source.slice(dot) : '';
+    let candidate = source;
+    for (let n = 2; taken(candidate); n += 1) candidate = `${stem}_${n}${ext}`;
+    return candidate;
+  }
+
+  /** Copied passthrough parts, with their relationships, as they are written to the package. */
+  passthroughOutput(): PassthroughPartOutput[] {
+    return this.passthroughCopies.map((copy) => {
+      const decoded = decodeDataUri(`data:application/octet-stream;base64,${copy.data}`);
+      const out: PassthroughPartOutput = {
+        path: copy.path,
+        data: decoded ? decoded.bytes : new Uint8Array(0),
+        contentType: copy.contentType,
+      };
+      if (copy.rels && !copy.rels.isEmpty()) out.rels = { path: relsPathOf(copy.path), xml: copy.rels.toXml() };
+      return out;
+    });
+  }
+
   private passthrough(block: IRPassthrough, sectPr?: string): BlockResult {
-    const xml = block.xml.replace(/<\?xml[^>]*\?>/, '');
-    if (!xml.trim()) return NONE;
+    const raw = block.xml.replace(/<\?xml[^>]*\?>/, '');
+    if (!raw.trim()) return NONE;
+    const xml = this.linkPassthroughRels(raw, block);
     const problem = checkFragment(xml);
     if (problem === null) return { xml, paragraph: false, consumed: false };
     this.loss('passthrough-invalid', `Passthrough XML was replaced by a placeholder: ${problem}`, block.source?.blockId);
@@ -669,7 +1025,11 @@ export class DocxWriter {
       this.loss('image-unsupported', `Image type ${decoded.mime} is not embedded`, blockId);
       return null;
     }
-    const name = `image${this.mediaParts.length + 1}.${type.ext}`;
+    let number = this.mediaParts.length + 1;
+    const taken = (candidate: string) =>
+      this.reserved.has(`word/media/${candidate}`) || this.mediaParts.some((part) => part.path === `word/media/${candidate}`);
+    while (taken(`image${number}.${type.ext}`)) number += 1;
+    const name = `image${number}.${type.ext}`;
     this.mediaParts.push({ path: `word/media/${name}`, data: decoded.bytes, contentType: type.contentType });
     const entry: MediaEntry = { target: `media/${name}`, data: decoded.bytes };
     this.media.set(src, entry);
@@ -734,7 +1094,8 @@ export class DocxWriter {
       const blocks = set[type];
       if (!blocks) continue;
       const isHeader = kind === 'header';
-      const number = isHeader ? ++this.headerCount : ++this.footerCount;
+      let number = isHeader ? ++this.headerCount : ++this.footerCount;
+      while (this.reserved.has(`word/${kind}${number}.xml`)) number = isHeader ? ++this.headerCount : ++this.footerCount;
       const name = `${kind}${number}.xml`;
       const captured = this.capture(() => this.blockSequence(blocks));
       const tag = isHeader ? 'w:hdr' : 'w:ftr';

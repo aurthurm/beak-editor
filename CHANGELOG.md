@@ -13,6 +13,16 @@ BeakBlock 2.0 is in alpha. Existing `Block[]` content and 0.1.x APIs keep workin
 
 ### Added
 
+#### DOCX source fidelity (from the GenOffice study, [`docs/2.0/genoffice-study.md`](docs/2.0/genoffice-study.md))
+
+- **Preserved content keeps its parts** — passthrough charts, SmartArt, OLE objects and other drawings carry the relationships and package parts they reference (`IRPassthrough.rels`, `parts`), recursively. Export copies them with fresh relationship ids. A reference that cannot be resolved is reported (`passthrough-part-missing`, `passthrough-dangling-reference`) instead of leaving a dangling `r:id`.
+- **Zip limits** — `importDocx` checks entry count, sizes and compression ratio before inflating, caps actual inflated bytes, verifies CRC-32, and rejects encrypted entries and unsafe paths (`ImportDocxOptions.zipLimits`, `DEFAULT_ZIP_LIMITS`, `ZipLimitError`, `assertZipWithinLimits`).
+- **Original Word markup is kept** — imported paragraphs carry `source.ooxml` (raw `w:pPr`, raw `w:rPr` per run, a snapshot of the parsed properties, the body index and a package hash). Export merges only edited properties into the original markup, in schema order; untouched properties stay byte-identical. Runs are matched to their origin by common prefix and suffix, so editing text keeps the formatting around the edit. New losses: `run-property-unmodelled`, `paragraph-property-unmodelled` (import, info) and `run-property-dropped` (export).
+- **Splice export** — `spliceDocx(ir, basePackage)` writes unchanged top-level blocks back as the original bytes, regenerates only changed ones, and keeps every other part of the base package. Returns a `SpliceSummary` (kept, regenerated, inserted, deleted). `exportDocx` is unchanged and stays the deterministic default.
+- **Font measurer** — `parseFontProgram` and `createFontMeasurer` in `@amusendame/beakblock-layout` measure with real advance widths and line metrics from font files. `pnpm --filter @amusendame/beakblock-layout fetch-fonts` downloads Carlito, Caladea and Liberation (hash-pinned; binaries are not committed).
+- **Fidelity evidence** — `tools/ooxml-validate` validates DOCX parts against the ISO/IEC 29500 Transitional schemas with `xmllint` (with a `--base` mode); the corpus is validated in CI. A Word truths ledger (`tests/conformance/truths/`) with a coverage check. See [`docs/2.0/fidelity-evidence.md`](docs/2.0/fidelity-evidence.md).
+- Core: the `ooxml` block prop is kept in `unknownProps` without a load diagnostic (`OPAQUE_BLOCK_PROPS`).
+
 #### Core (`@amusendame/beakblock-core`)
 
 - **Editor modes** — `EditorConfig.mode` (`'block'` default, `'office'`, `'controlled'`), `getMode()`, `setMode()` with a `modeChange` event, and `data-beakblock-mode` on the root element. `wordBehaviour` (default on outside block mode).

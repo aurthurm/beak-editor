@@ -4,7 +4,7 @@
  * @module
  */
 
-import { IR_VERSION, irToDocument, type IRBlock, type IRDocument } from '@amusendame/beakblock-ir';
+import { hashPackage, IR_VERSION, irToDocument, type IRBlock, type IRDocument } from '@amusendame/beakblock-ir';
 
 import { parseBodySections } from './body';
 import type { PartContext, SharedState } from './context';
@@ -12,6 +12,7 @@ import { parseXml, type DomParserLike } from './dom';
 import type { LossReport } from './losses';
 import { bodyOf, readDocumentProperties, readPackage, readRelationships, readText } from './package';
 import { parseNumbering, parseStyles } from './styles';
+import type { ZipLimits } from './zipGuard';
 
 /** Options for {@link importDocx}. */
 export interface ImportDocxOptions {
@@ -22,6 +23,11 @@ export interface ImportDocxOptions {
    * still reported. Defaults to `true`.
    */
   keepPassthrough?: boolean;
+  /**
+   * Limits on the ZIP container: entry count, entry and total uncompressed size,
+   * and compression ratio. Unset fields use `DEFAULT_ZIP_LIMITS`. Breaches throw `ZipLimitError`.
+   */
+  zipLimits?: Partial<ZipLimits>;
 }
 
 /** Result of {@link importDocx}. */
@@ -87,7 +93,8 @@ function stripPassthrough(blocks: IRBlock[]): IRBlock[] {
  */
 export async function importDocx(bytes: Uint8Array | ArrayBuffer, options: ImportDocxOptions = {}): Promise<ImportDocxResult> {
   const parser = resolveParser(options);
-  const files = readPackage(bytes);
+  const packageHash = await hashPackage(bytes);
+  const files = readPackage(bytes, options.zipLimits);
   const documentXml = readText(files, 'word/document.xml');
   if (documentXml === null) {
     throw new Error('Not a WordprocessingML package: word/document.xml is missing.');
@@ -102,6 +109,8 @@ export async function importDocx(bytes: Uint8Array | ArrayBuffer, options: Impor
     partBlocks: new Map<string, IRBlock[]>(),
     styles: { paragraph: {}, character: {}, table: {} },
     numbering: { abstract: {}, instances: {} },
+    unmodelled: { run: new Set<string>(), paragraph: new Set<string>() },
+    packageHash,
     nextId: createIdFactory(),
   };
 
@@ -142,6 +151,21 @@ export async function importDocx(bytes: Uint8Array | ArrayBuffer, options: Impor
     paragraphIndex: 0,
   };
   const sections = parseBodySections(body, ctx, shared.nextId);
+
+  if (shared.unmodelled.run.size > 0) {
+    losses.push({
+      code: 'run-property-unmodelled',
+      severity: 'info',
+      message: `Run properties not modelled by the editor (${[...shared.unmodelled.run].join(', ')}) are kept in source.ooxml and written back on DOCX export.`,
+    });
+  }
+  if (shared.unmodelled.paragraph.size > 0) {
+    losses.push({
+      code: 'paragraph-property-unmodelled',
+      severity: 'info',
+      message: `Paragraph properties not modelled by the editor (${[...shared.unmodelled.paragraph].join(', ')}) are kept in source.ooxml and written back on DOCX export.`,
+    });
+  }
 
   const ir: IRDocument = {
     irVersion: IR_VERSION,

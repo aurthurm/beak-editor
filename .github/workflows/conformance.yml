@@ -35,8 +35,17 @@ jobs:
       - name: Unit tests
         run: pnpm --filter "./packages/*" run test
 
-      - name: Conformance tests (corpus, round trip, editor, DOCX, security, tables, layout, vertical slice)
+      - name: Install libxml2-utils (xmllint, used by the OOXML schema validation)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2-utils
+          command -v xmllint
+
+      - name: Conformance tests (corpus, round trip, editor, DOCX, schema, truths, security, tables, layout, vertical slice)
         run: pnpm --filter @amusendame/beakblock-conformance run test
+
+      - name: Word truths ledger coverage (every truth has a fixture or a prose-only reason)
+        run: node tests/conformance/scripts/truths-coverage.mjs --check
 
       - name: Install LibreOffice (headless layout oracle for the fidelity report)
         run: |

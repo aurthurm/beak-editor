@@ -12,6 +12,7 @@ import { cloneValue, createId } from '@amusendame/beakblock-schema';
 import type { BeakDocument, DocumentSection, HeaderFooterSet, ParaProps, RunProps } from '@amusendame/beakblock-schema';
 
 import type { BlockRegistryLike } from './fromDocument';
+import { OOXML_PROP } from './types';
 import type {
   IRBlock,
   IRCustomInline,
@@ -160,10 +161,21 @@ function overlayParaProps(props: Record<string, unknown>, pp: ParaProps): void {
   }
 }
 
+/**
+ * Block props of a paragraph-like source. The DOCX origin (`source.ooxml`) travels as the `ooxml`
+ * prop, which the core keeps as an opaque, undiagnosed prop, so export can splice edits into the
+ * original markup.
+ */
+function paragraphSourceProps(source: IRSource | undefined): Record<string, unknown> {
+  const props: Record<string, unknown> = cloneValue(source?.props ?? {});
+  if (source?.ooxml) props[OOXML_PROP] = cloneValue(source.ooxml);
+  return props;
+}
+
 function reverseParagraph(block: IRParagraph): Block {
   const source = sourceOf(block);
   const type = source?.blockType ?? 'paragraph';
-  const props: Record<string, unknown> = cloneValue(source?.props ?? {});
+  const props: Record<string, unknown> = paragraphSourceProps(source);
 
   if (!source || type === 'paragraph') {
     overlayParaProps(props, block.props);
@@ -189,6 +201,7 @@ function reverseParagraph(block: IRParagraph): Block {
 function reverseImage(image: IRImageBlock): Block {
   const source = sourceOf(image);
   const props: Record<string, unknown> = cloneValue(source?.props ?? {});
+  if (source?.ooxml) props[OOXML_PROP] = cloneValue(source.ooxml);
   props.src = image.src;
   if (image.alt !== undefined) props.alt = image.alt;
   if (image.widthPt !== undefined) props.width = image.widthPt * PX_PER_PT;
@@ -198,6 +211,7 @@ function reverseImage(image: IRImageBlock): Block {
 function reverseSdt(sdt: IRSdt): Block {
   const source = sourceOf(sdt);
   const props: Record<string, unknown> = cloneValue(source?.props ?? {});
+  if (source?.ooxml) props[OOXML_PROP] = cloneValue(source.ooxml);
   props.sectionId = sdt.tag;
   const out: Block = {
     id: source?.blockId || createId('blk'),
@@ -251,6 +265,7 @@ function reverseTable(table: IRTable): Block {
   }
 
   const props: Record<string, unknown> = cloneValue(source?.props ?? {});
+  if (source?.ooxml) props[OOXML_PROP] = cloneValue(source.ooxml);
   if (table.props.styleId !== undefined) props.styleId = table.props.styleId;
   if (table.props.widthMode !== undefined) props.widthMode = table.props.widthMode;
   if (table.props.widthValue !== undefined) props.widthValue = table.props.widthValue;
@@ -318,6 +333,7 @@ function reverseOne(block: IRBlock): Block | null {
         type: source.blockType,
         props: cloneValue(source.props ?? {}),
       };
+      if (source.ooxml) out.props = { ...(out.props as Record<string, unknown>), [OOXML_PROP]: cloneValue(source.ooxml) };
       if (source.raw?.content !== undefined) out.content = cloneValue(source.raw.content) as InlineContent[];
       if (source.raw?.children !== undefined) out.children = cloneValue(source.raw.children) as Block[];
       return out;
@@ -332,7 +348,7 @@ function buildListItem(block: IRParagraph): Block {
   const item: Block = {
     id: source?.blockId || createId('blk'),
     type: source?.blockType ?? 'listItem',
-    props: cloneValue(source?.props ?? {}),
+    props: paragraphSourceProps(source),
   };
   const content = runsToInline(block.runs);
   if (content.length > 0) item.content = content;

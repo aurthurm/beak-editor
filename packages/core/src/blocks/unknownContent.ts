@@ -8,7 +8,7 @@
 
 import type { Node as PMNode } from 'prosemirror-model';
 
-import { UNKNOWN_PROPS_ATTR } from '../schema/nodes/unknownProps';
+import { OPAQUE_BLOCK_PROPS, UNKNOWN_PROPS_ATTR } from '../schema/nodes/unknownProps';
 import type { ValidationIssue } from '../registry/types';
 import type { UnknownInlineContent } from './types';
 
@@ -93,7 +93,7 @@ export function collectUnknownContentIssues(doc: PMNode): ValidationIssue[] {
         blockId: String(parent?.attrs.id ?? ''),
       });
     } else if (node.type.spec.attrs && UNKNOWN_PROPS_ATTR in node.type.spec.attrs) {
-      const keys = Object.keys(parseUnknownProps(node.attrs[UNKNOWN_PROPS_ATTR]));
+      const keys = Object.keys(parseUnknownProps(node.attrs[UNKNOWN_PROPS_ATTR])).filter((key) => !OPAQUE_BLOCK_PROPS.has(key));
       if (keys.length > 0) {
         issues.push({
           severity: 'warning',

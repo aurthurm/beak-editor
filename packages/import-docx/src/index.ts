@@ -27,3 +27,6 @@ export { detectHeadings, SOP_SECTION_SYNONYMS } from './headings';
 export type { HeadingCandidate } from './headings';
 
 export type { DomParserLike } from './dom';
+
+export { DEFAULT_ZIP_LIMITS, ZipLimitError, assertZipWithinLimits } from './zipGuard';
+export type { ZipLimits, ZipLimitErrorCode } from './zipGuard';

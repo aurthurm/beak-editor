@@ -4,16 +4,19 @@
  * @module
  */
 
-import { unzipSync } from 'fflate';
-
 import { anyAttr, childrenNamed, child, kids, parseXml, textOf, type DomParserLike } from './dom';
 import type { Relationship } from './context';
 import type { DocumentProperties } from './model';
+import { extractZipEntries, parseZipDirectory, type ZipLimits } from './zipGuard';
 
-/** Unzips a DOCX package. Throws when the bytes are not a zip archive. */
-export function readPackage(bytes: Uint8Array | ArrayBuffer): Record<string, Uint8Array> {
+/**
+ * Unzips a DOCX package under {@link ZipLimits}. Declared sizes are checked before inflation and
+ * the bytes actually inflated are capped. Throws {@link ZipLimitError} when the archive is not a
+ * zip, breaks a limit, is encrypted, or has an unsafe entry name.
+ */
+export function readPackage(bytes: Uint8Array | ArrayBuffer, limits?: Partial<ZipLimits>): Record<string, Uint8Array> {
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  return unzipSync(data);
+  return extractZipEntries(data, parseZipDirectory(data, limits), limits);
 }
 
 /** Decodes a package entry as UTF-8 text, or `null` when absent. */
