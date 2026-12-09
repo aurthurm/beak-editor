@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useState, type ReactElement } from 're
 import { BeakBlockView, OfficeShell, useBeakBlock } from '@amusendame/beakblock-react';
 import type { BeakBlockEditor, Block } from '@amusendame/beakblock-core';
 import { documentToIR, irToDocument, type IRDocument } from '@amusendame/beakblock-ir';
-import { documentToBlocks, type BeakDocument } from '@amusendame/beakblock-schema';
-import { DOCX_MIME, exportDocxWithReport } from '@amusendame/beakblock-export-docx';
+import { blocksToDocument, documentToBlocks, type BeakDocument } from '@amusendame/beakblock-schema';
+import { DOCX_MIME, exportDocxWithReport, spliceDocx, type SpliceSummary } from '@amusendame/beakblock-export-docx';
 import {
   detectHeadings,
   importDocxToDocument,
@@ -25,6 +25,15 @@ interface ImportResult {
   losses: LossReport[];
   headings: HeadingCandidate[];
   blocks: Block[];
+  /** The uploaded file: splice export writes unchanged blocks back from these bytes. */
+  sourceBytes: Uint8Array;
+}
+
+interface SpliceResult {
+  name: string;
+  bytes: number;
+  summary: SpliceSummary;
+  losses: number;
 }
 
 interface RoundTrip {
@@ -60,6 +69,22 @@ function LossBadge({ severity }: { severity: LossReport['severity'] }) {
   return <Badge tone={severity === 'error' ? 'bad' : severity === 'warning' ? 'warn' : 'info'}>{severity}</Badge>;
 }
 
+/**
+ * Puts edited editor blocks back into the imported document, keeping each section's page setup, headers and footers.
+ * Falls back to a fresh document when the editor added or removed section breaks.
+ */
+function documentWithBlocks(doc: BeakDocument, blocks: Block[]): BeakDocument {
+  const groups: Block[][] = [[]];
+  for (const block of blocks) {
+    if (block.type === 'sectionBreak') groups.push([]);
+    else groups[groups.length - 1].push(block);
+  }
+  if (groups.length !== doc.sections.length) {
+    return blocksToDocument(blocks, { id: doc.id, properties: doc.properties, styles: doc.styles, numbering: doc.numbering });
+  }
+  return { ...doc, sections: doc.sections.map((section, index) => ({ ...section, blocks: groups[index] })) };
+}
+
 function withFieldCachedFallback(ir: IRDocument): IRDocument {
   const copy = structuredClone(ir);
   const visit = (node: unknown): void => {
@@ -83,6 +108,7 @@ export function DocxScenario(): ReactElement {
   const [epoch, setEpoch] = useState(0);
   const [editor, setEditor] = useState<BeakBlockEditor | null>(null);
   const [trip, setTrip] = useState<RoundTrip | null>(null);
+  const [splice, setSplice] = useState<SpliceResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [flash, showFlash] = useFlash(7000);
   const [mapping, setMapping] = useState<SectionMappingSuggestion[] | null>(null);
@@ -100,7 +126,8 @@ export function DocxScenario(): ReactElement {
     const document = irToDocument(ir);
     const blocks = documentToBlocks(document);
     const headings = detectHeadings(ir);
-    setResult({ name, document, ir, losses, headings, blocks });
+    setResult({ name, document, ir, losses, headings, blocks, sourceBytes: bytes });
+    setSplice(null);
     setEpoch((value) => value + 1);
     setMapping(null);
     return { blocks, losses, headings };
@@ -164,6 +191,29 @@ export function DocxScenario(): ReactElement {
     }
   };
 
+  /** Writes the edited document back into the uploaded file: unchanged blocks keep their original Word bytes. */
+  const saveIntoOriginal = async () => {
+    if (!editor || editor.isDestroyed || !result) return;
+    setBusy(true);
+    try {
+      const ir = documentToIR(documentWithBlocks(result.document, editor.getDocument()));
+      const { bytes, report, summary } = await spliceDocx(ir, result.sourceBytes);
+      const name = result.name.replace(/\.docx$/i, '') + '-edited.docx';
+      downloadFile(name, bytes, DOCX_MIME);
+      setSplice({ name, bytes: bytes.byteLength, summary, losses: report.losses.length });
+      showFlash(
+        'ok',
+        bytes === result.sourceBytes
+          ? 'Nothing changed, so the original file was returned byte for byte.'
+          : `Saved into the original: ${summary.kept} blocks kept as they were, ${summary.regenerated} rewritten.`,
+      );
+    } catch (error) {
+      showFlash('bad', errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const runMapping = () => {
     if (!result) return;
     const headings = result.headings.map((h) => ({ index: h.index, text: h.text, level: h.level }));
@@ -201,6 +251,15 @@ export function DocxScenario(): ReactElement {
         </button>
         <button type="button" className="v2-btn" onClick={exportAndRoundTrip} disabled={busy || !editor}>
           Export DOCX and re-import
+        </button>
+        <button
+          type="button"
+          className="v2-btn"
+          onClick={saveIntoOriginal}
+          disabled={busy || !editor || !result}
+          title="Splice export: unchanged paragraphs, tables and preserved content are written back from the uploaded file"
+        >
+          Save into original .docx
         </button>
         {result ? <Badge tone="info">{result.name}</Badge> : null}
       </div>
@@ -316,6 +375,27 @@ export function DocxScenario(): ReactElement {
               </ul>
             )}
           </Panel>
+
+          {splice ? (
+            <Panel title="Saved into original" right={<Badge tone="ok">splice</Badge>}>
+              <dl className="v2-dl">
+                <dt>File</dt>
+                <dd>{splice.name}</dd>
+                <dt>Size</dt>
+                <dd>{(splice.bytes / 1024).toFixed(1)} KB</dd>
+                <dt>Kept byte for byte</dt>
+                <dd>{splice.summary.kept}</dd>
+                <dt>Rewritten</dt>
+                <dd>{splice.summary.regenerated}</dd>
+                <dt>Inserted / deleted</dt>
+                <dd>
+                  {splice.summary.inserted} / {splice.summary.deleted}
+                </dd>
+                <dt>Export notes</dt>
+                <dd>{splice.losses}</dd>
+              </dl>
+            </Panel>
+          ) : null}
 
           {trip ? (
             <Panel title="Round trip" right={<Badge tone={trip.reimportBlocks === trip.originalBlocks ? 'ok' : 'warn'}>{trip.reimportBlocks === trip.originalBlocks ? 'stable' : 'changed'}</Badge>}>
