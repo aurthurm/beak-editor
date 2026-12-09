@@ -113,6 +113,10 @@ function stylesEqual(a: TextStyles, b: TextStyles): boolean {
     !!a.code === !!b.code &&
     a.textColor === b.textColor &&
     a.backgroundColor === b.backgroundColor &&
-    a.fontSize === b.fontSize
+    a.fontSize === b.fontSize &&
+    a.fontFamily === b.fontFamily &&
+    a.highlight === b.highlight &&
+    !!a.superscript === !!b.superscript &&
+    !!a.subscript === !!b.subscript
   );
 }

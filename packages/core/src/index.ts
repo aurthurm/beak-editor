@@ -136,6 +136,10 @@ export {
   textColorMark,
   backgroundColorMark,
   fontSizeMark,
+  fontFamilyMark,
+  highlightMark,
+  superscriptMark,
+  subscriptMark,
 } from './schema';
 
 // ===========================================================================

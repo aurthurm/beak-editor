@@ -85,24 +85,6 @@ function documentWithBlocks(doc: BeakDocument, blocks: Block[]): BeakDocument {
   return { ...doc, sections: doc.sections.map((section, index) => ({ ...section, blocks: groups[index] })) };
 }
 
-function withFieldCachedFallback(ir: IRDocument): IRDocument {
-  const copy = structuredClone(ir);
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      node.forEach(visit);
-      return;
-    }
-    if (!node || typeof node !== 'object') return;
-    const record = node as Record<string, unknown>;
-    if (record.type === 'field' && record.fallback === undefined && typeof record.cachedText === 'string') {
-      record.fallback = record.cachedText;
-    }
-    Object.values(record).forEach(visit);
-  };
-  visit(copy);
-  return copy;
-}
-
 export function DocxScenario(): ReactElement {
   const [result, setResult] = useState<ImportResult | null>(null);
   const [epoch, setEpoch] = useState(0);
@@ -115,14 +97,8 @@ export function DocxScenario(): ReactElement {
   const onEditor = useCallback((next: BeakBlockEditor | null) => setEditor(next), []);
   const template = useMemo(() => buildSopTemplateDraft(), []);
 
-  /**
-   * Workaround for a package gap: `irToDocument` copies only a field's `fallback`, but the DOCX importer stores the
-   * cached result in `cachedText`. Without this, imported DOCPROPERTY/PAGE fields show their type name in the editor.
-   * Remove once packages/ir/src/toDocument.ts falls back to `cachedText`.
-   */
   const importBytes = async (bytes: Uint8Array, name: string) => {
-    const { ir: importedIr, losses } = await importDocxToDocument(bytes);
-    const ir = withFieldCachedFallback(importedIr);
+    const { ir, losses } = await importDocxToDocument(bytes);
     const document = irToDocument(ir);
     const blocks = documentToBlocks(document);
     const headings = detectHeadings(ir);

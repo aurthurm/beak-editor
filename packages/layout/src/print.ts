@@ -22,7 +22,7 @@ import type {
 import { bandBlocks } from './engine';
 import { resolveSimpleField } from './fields';
 import { layoutDocument } from './layout';
-import { lineHeightFor } from './measure';
+import { createHeuristicMeasurer } from './measure';
 import { resolveParagraph, runStyleOf, DEFAULT_FONT } from './paragraph';
 import type { LayoutFragment, LayoutOptions, LayoutPage, LayoutResult, Measurer } from './types';
 
@@ -34,7 +34,11 @@ export interface PrintOptions {
   watermark?: string | null;
   /** Controlled-copy stamp drawn on every page. */
   controlledCopy?: { copyNumber: number | string; issuedTo?: string };
-  /** Measurer used when no layout is supplied. */
+  /**
+   * Measurer for text widths and line heights. Defaults to the heuristic. It is used for the
+   * layout when none is supplied, and for the line heights of the print HTML in every case,
+   * so pass the same measurer that produced `layout`.
+   */
   measurer?: Measurer;
   /** Date for DATE fields when no layout is supplied. */
   now?: Date;
@@ -131,6 +135,8 @@ function indexBlocks(sections: readonly IRSection[]): Map<string, IRBlock> {
 /** Render context for one document. */
 interface RenderContext {
   doc: IRDocument;
+  /** Measurer for line heights; the same one the layout used. */
+  measurer: Measurer;
   fieldValues: Record<string, string>;
   pageNumber: number;
   pageCount: number;
@@ -193,7 +199,7 @@ function paragraphHtml(paragraph: IRParagraph, path: string, ctx: RenderContext)
     `text-indent:${pt(resolved.firstLinePt - resolved.hangingPt)}pt`,
     `font-family:${fontFamilyCss(resolved.base.font)}`,
     `font-size:${pt(resolved.base.sizePt)}pt`,
-    `line-height:${pt(lineHeightFor(resolved.base.sizePt, resolved.spacing, resolved.base.font))}pt`,
+    `line-height:${pt(ctx.measurer.lineHeightPt(resolved.base.sizePt, resolved.spacing, resolved.base.font))}pt`,
     `white-space:normal`,
   ];
   const inner = runsHtml(paragraph.runs, path, ctx, resolved.base);
@@ -348,6 +354,7 @@ function pageName(sectionIndex: number): string {
 export function renderPrintHTML(ir: IRDocument, layout?: LayoutResult, options: PrintOptions = {}): string {
   const layoutOptions: LayoutOptions = { measurer: options.measurer, now: options.now };
   const result = layout ?? layoutDocument(ir, layoutOptions);
+  const measurer = options.measurer ?? createHeuristicMeasurer();
   const now = options.now ?? new Date();
   const blocks = indexBlocks(ir.sections);
   const title = escapeHtml(options.title ?? ir.properties.title ?? 'Document');
@@ -379,6 +386,7 @@ export function renderPrintHTML(ir: IRDocument, layout?: LayoutResult, options: 
       const section = ir.sections[page.sectionIndex] ?? ir.sections[0];
       const ctx: RenderContext = {
         doc: ir,
+        measurer,
         fieldValues: {},
         pageNumber: page.number,
         pageCount: result.pageCount,

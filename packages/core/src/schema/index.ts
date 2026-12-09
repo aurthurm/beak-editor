@@ -70,6 +70,10 @@ export {
   textColorMark,
   backgroundColorMark,
   fontSizeMark,
+  fontFamilyMark,
+  highlightMark,
+  superscriptMark,
+  subscriptMark,
   insertionMark,
   deletionMark,
 } from './marks';

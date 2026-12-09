@@ -90,6 +90,7 @@ export interface RunProps {
   strike?: boolean;
   vertAlign?: VertAlign;
   color?: string;
+  /** Word highlighter colour, an `ST_HighlightColor` name such as `yellow` (`w:highlight`). */
   highlight?: string;
   /** Character style id (extension). */
   styleId?: string;

@@ -33,6 +33,10 @@ export type {
 } from './types';
 
 export { createDomMeasurer, createHeuristicMeasurer } from './measure';
+export { loadFontMeasurer } from './fontLoader';
+export type { FontFamilySources, FontSource, LoadFontMeasurerOptions } from './fontLoader';
+export { createDomLineMeasurer, groupLineBoxes } from './domLines';
+export type { DomBlockLines, DomLineMeasurer, LineBox, RectLike } from './domLines';
 export {
   createFontMeasurer,
   DEFAULT_ALIASES,
@@ -49,6 +53,13 @@ export {
   createPaginationPlugin,
   computePageBreaks,
   contentHeightPx,
+  outsideStartedBlocks,
+  PAGINATION_CSS,
   paginationPluginKey,
 } from './pagination-plugin';
-export type { PaginationPluginOptions, PaginationState } from './pagination-plugin';
+export type {
+  BlockMeasure,
+  PaginationMeasureMode,
+  PaginationPluginOptions,
+  PaginationState,
+} from './pagination-plugin';

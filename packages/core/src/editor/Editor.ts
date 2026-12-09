@@ -1126,6 +1126,57 @@ export class BeakBlockEditor {
   /** Remove background color from the current selection. */
   removeBackgroundColor(): void { this.pm.removeMark('backgroundColor'); }
 
+  /**
+   * Set the font family on the current selection.
+   *
+   * @param family - Font family name, e.g. `'Calibri'`. Empty strings are ignored.
+   */
+  setFontFamily(family: string): void {
+    const name = family.trim();
+    if (!name) return;
+    this.pm.addMark('fontFamily', { family: name });
+  }
+
+  /** Remove the font family from the current selection. */
+  removeFontFamily(): void { this.pm.removeMark('fontFamily'); }
+
+  /**
+   * Set the font size on the current selection.
+   *
+   * @param size - Size in points (for example `11`). Non-positive or non-finite values are ignored.
+   */
+  setFontSize(size: number): void {
+    if (!Number.isFinite(size) || size <= 0) return;
+    this.pm.addMark('fontSize', { size });
+  }
+
+  /** Remove the font size override from the current selection. */
+  removeFontSize(): void { this.pm.removeMark('fontSize'); }
+
+  /**
+   * Set the text highlight (Word highlighter) on the current selection.
+   *
+   * @param color - Hex colour, e.g. `'#FFFF00'`.
+   */
+  setTextHighlight(color: string): void {
+    this.pm.addMark('highlight', { color });
+  }
+
+  /** Remove the text highlight from the current selection. */
+  removeTextHighlight(): void { this.pm.removeMark('highlight'); }
+
+  /** Toggle superscript on the current selection. Clears subscript when turned on. */
+  toggleSuperscript(): boolean { return this.pm.toggleMark('superscript'); }
+
+  /** Toggle subscript on the current selection. Clears superscript when turned on. */
+  toggleSubscript(): boolean { return this.pm.toggleMark('subscript'); }
+
+  /** Remove superscript and subscript from the current selection. */
+  removeVerticalAlign(): void {
+    this.pm.removeMark('superscript');
+    this.pm.removeMark('subscript');
+  }
+
   // ===========================================================================
   // TEXT ALIGNMENT
   // ===========================================================================

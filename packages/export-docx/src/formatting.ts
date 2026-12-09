@@ -7,6 +7,7 @@
  * @module
  */
 
+import { nearestHighlightName } from '@amusendame/beakblock-ir';
 import { DEFAULT_FONT_MAP } from './types';
 import type { BorderSpec, ParaProps, RunProps } from './types';
 import { element, hex, onOff, twips, valEl } from './xml';
@@ -48,26 +49,6 @@ const JUSTIFICATION: Readonly<Record<string, string>> = {
   center: 'center',
   right: 'right',
   justify: 'both',
-};
-
-/** Named highlight colours available to `w:highlight`, keyed by hex value. */
-const NAMED_HIGHLIGHTS: Readonly<Record<string, string>> = {
-  FFFF00: 'yellow',
-  '00FF00': 'green',
-  '00FFFF': 'cyan',
-  FF00FF: 'magenta',
-  '0000FF': 'blue',
-  FF0000: 'red',
-  '000080': 'darkBlue',
-  '008080': 'darkCyan',
-  '008000': 'darkGreen',
-  '800080': 'darkMagenta',
-  '800000': 'darkRed',
-  '808000': 'darkYellow',
-  '808080': 'darkGray',
-  C0C0C0: 'lightGray',
-  '000000': 'black',
-  FFFFFF: 'white',
 };
 
 /** A `w:shd` element filling with `fill`. */
@@ -139,8 +120,9 @@ export function runPropsInner(
   extra: { rStyle?: string } = {}
 ): string {
   const p = props ?? {};
-  const highlightName = p.highlight ? NAMED_HIGHLIGHTS[hex(p.highlight)] : undefined;
-  const fill = p.highlight && !highlightName ? p.highlight : p.shading;
+  // Highlights are written as the nearest named Word colour; arbitrary fills use w:shd (shading).
+  const highlightName = p.highlight ? nearestHighlightName(p.highlight) : undefined;
+  const fill = p.shading;
   const sizeHalfPt = p.sizePt !== undefined ? Math.round(p.sizePt * 2) : undefined;
   let fontElement = '';
   if (p.font) {

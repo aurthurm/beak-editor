@@ -67,6 +67,10 @@ export {
   imageSignature,
   paragraphStructureSignature,
   stableStringify,
+  sdtHeadSignature,
+  tableHeadSignatures,
 } from './signature';
+export type { TableHeadSignatures } from './signature';
 
 export { validateIR } from './validate';
+export { HIGHLIGHT_HEX, highlightColorOf, highlightHex, nearestHighlightName } from './highlight';

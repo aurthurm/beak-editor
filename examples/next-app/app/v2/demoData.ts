@@ -7,7 +7,7 @@
 
 import type { Block } from '@amusendame/beakblock-core';
 import { createDefaultNumbering, createDefaultStyleSheet, createPageSetup, blocksToDocument } from '@amusendame/beakblock-schema';
-import type { BeakDocument, DocumentSection } from '@amusendame/beakblock-schema';
+import type { BeakDocument, DocumentSection, StyleSheet } from '@amusendame/beakblock-schema';
 import { defaultFooterBlocks, defaultHeaderBlocks } from '@amusendame/beakblock-templates';
 import type { RevisionRecord } from '@amusendame/beakblock-review';
 import type { EquipmentProvider, EquipmentRecord } from '@amusendame/beakblock-blocks-clinical';
@@ -143,11 +143,32 @@ export function officeSopBlocks(): Block[] {
   ];
 }
 
+/** The default style sheet plus the two paragraph styles the SOP uses (`Subtitle`, `TableText`). */
+function sopStyleSheet(): StyleSheet {
+  const styles = createDefaultStyleSheet();
+  styles.paragraph.Subtitle = {
+    id: 'Subtitle',
+    name: 'Subtitle',
+    basedOn: 'Normal',
+    next: 'Normal',
+    paraProps: { spacing: { beforePt: 0, afterPt: 12, line: 240, lineRule: 'auto' } },
+    runProps: { sizePt: 13, color: '44546A' },
+  };
+  styles.paragraph.TableText = {
+    id: 'TableText',
+    name: 'Table Text',
+    basedOn: 'Normal',
+    paraProps: { spacing: { beforePt: 2, afterPt: 2, line: 240, lineRule: 'auto' } },
+    runProps: { sizePt: 10 },
+  };
+  return styles;
+}
+
 /** The Office SOP as a schema v2 document, with the standard header and footer on every section. */
 export function buildOfficeSopDocument(blocks: Block[] = officeSopBlocks()): BeakDocument {
   const doc = blocksToDocument(blocks, {
     properties: { title: 'Gram stain procedure', docNumber: 'SOP-0042', revision: '3', effectiveDate: '2026-11-01', owner: 'Quality Assurance' },
-    styles: createDefaultStyleSheet(),
+    styles: sopStyleSheet(),
     numbering: createDefaultNumbering(),
   });
   const header = defaultHeaderBlocks({ docNumber: 'SOP-0042', revision: '3', title: 'Gram stain procedure' });

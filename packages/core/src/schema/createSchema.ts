@@ -50,6 +50,10 @@ import {
   textColorMark,
   backgroundColorMark,
   fontSizeMark,
+  fontFamilyMark,
+  highlightMark,
+  superscriptMark,
+  subscriptMark,
   insertionMark,
   deletionMark,
 } from './marks';
@@ -95,7 +99,7 @@ export const DEFAULT_NODES = {
  * Default mark specifications.
  *
  * Includes: bold, italic, underline, strikethrough, code, link, textColor, backgroundColor,
- * fontSize, and the revision marks insertion and deletion.
+ * fontSize, fontFamily, highlight, superscript, subscript, and the revision marks insertion and deletion.
  */
 export const DEFAULT_MARKS = {
   bold: boldMark,
@@ -107,6 +111,10 @@ export const DEFAULT_MARKS = {
   textColor: textColorMark,
   backgroundColor: backgroundColorMark,
   fontSize: fontSizeMark,
+  fontFamily: fontFamilyMark,
+  highlight: highlightMark,
+  superscript: superscriptMark,
+  subscript: subscriptMark,
   insertion: insertionMark,
   deletion: deletionMark,
 };

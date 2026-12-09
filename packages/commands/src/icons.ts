@@ -16,6 +16,8 @@ export const BUILTIN_ICON_PATHS: Readonly<Record<string, string>> = {
   strikethrough: 'M4 12h16M7.5 7.5A4 4 0 0 1 12 5c2.5 0 4 1.3 4 3M8 17c1 2 2.5 3 4 3 2.8 0 4.5-1.6 4.5-3.5',
   code: 'm16 18 6-6-6-6M8 6l-6 6 6 6',
   palette: 'M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-2 0-1.5 1-2 2-2h2a3 3 0 0 0 3-3c0-4.9-4-11-9-11zM7.5 12h.01M10 7.5h.01M15 7.5h.01',
+  superscript: 'M4 19 12 11M12 19 4 11M16 9h4l-4 4h4',
+  subscript: 'M4 17 12 9M12 17 4 9M16 19h4l-4-4h4',
   highlighter: 'M9 11 3 17v3h9l3-3M21 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4',
   'remove-formatting': 'M4 7V4h16v3M5 20h6M13 4 8 20M15 15l6 6M21 15l-6 6',
   'undo-2': 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',

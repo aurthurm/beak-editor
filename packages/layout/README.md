@@ -169,11 +169,44 @@ URLs are dropped; only https and raster data URIs are kept). Options: `title`, `
 
 ### Pagination plugin
 
-`createPaginationPlugin({ getLayout?, pageSetup?, pageGapPx?, showHeaders?, measureBlock? })`
-measures top-level blocks (`measureBlock` is injectable; the default reads the DOM height),
-accumulates heights against the content height of `pageSetup`, and draws a boundary widget
-(`Page X of Y`, gap, next page's header) before each block that starts a page. Its transactions
-carry metadata only; tests assert that the document object and JSON are unchanged.
+`createPaginationPlugin({ getLayout?, pageSetup?, pageGapPx?, showHeaders?, measure?, measurer?, modelFont?, modelSizePt?, measureBlock? })`
+accumulates block heights against the content height of `pageSetup` and draws a boundary widget
+(`Page X of Y`, gap, next page's header) before each break. Its transactions carry metadata only;
+tests assert that the document object and JSON are unchanged.
+
+How heights are measured (`measure`):
+
+- `'block'` (default): the rendered height of each top-level block. Breaks fall between blocks only.
+  The measurer is not used. This is the historical behaviour.
+- `'model'`: text is wrapped with `measurer` at the page's content width and charged one line height
+  per line (`modelFont`, default Carlito; `modelSizePt`, default 11). Block margins are not modelled.
+  Deterministic, and it works without a DOM.
+- `'dom'`: the rendered line boxes of each paragraph (`createDomLineMeasurer`). A paragraph that
+  crosses a page is cut at the first line that does not fit. Page-break widgets are excluded from the
+  measurement, so the plugin's own decorations do not change the result. Without layout (jsdom, a hidden
+  editor) it falls back to `'model'`. It re-measures on window resize and when `document.fonts` loads.
+
+`measureBlock` overrides the mode for tests or custom layouts. `computePageBreaks(view, limitPx, measure)`
+is exported for the same logic.
+
+### Loading fonts
+
+`loadFontMeasurer({ fonts, aliases?, lineFactors?, fallback?, fetch?, onError? })` is async. Each family
+is a URL (fetched with `fetch`), bytes (`Uint8Array` or `ArrayBuffer`), or `{ regular, bold?, italic?,
+boldItalic? }` with any of those. A family that cannot be fetched or parsed is skipped, `onError(family,
+variant, error)` is called, and its runs use the fallback (the heuristic). It never throws for one bad family.
+Node file paths are not fetched: read the bytes with `fs` and pass them in.
+
+```ts
+const measurer = await loadFontMeasurer({
+  fonts: { Carlito: { regular: '/fonts/Carlito-Regular.ttf', bold: '/fonts/Carlito-Bold.ttf' } },
+  onError: (family, variant, error) => console.warn(family, variant, error),
+});
+const plugin = createPaginationPlugin({ measure: 'dom', measurer, pageSetup });
+```
+
+The same `measurer` should be passed to `layoutDocument` and `renderPrintHTML` so that the editor, the layout
+and print use one set of metrics.
 
 ## Known gaps
 
@@ -192,7 +225,8 @@ carry metadata only; tests assert that the document object and JSON are unchange
 - Header and footer fragments are measured with placeholders, so their heights do not change per page.
 - The heuristic metrics are approximations; fidelity against the server rendition is the job of the CI page-count check.
 - `createFontMeasurer` does not apply kerning, and its line factors are not yet calibrated against Word (see above).
-  The editor and print output do not yet use it by default.
+  The editor and print output use it only when the app passes `measurer` (see "Loading fonts"); the
+  default stays the heuristic.
 
 ## Performance (heuristic measurer, `src/perf.test.ts`)
 

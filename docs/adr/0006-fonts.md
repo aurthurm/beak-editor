@@ -44,16 +44,62 @@ Option 2 is the target. The current state:
   matching the heuristic. Caladea reads 1.30 em, against the heuristic's 1.17. Liberation Sans reads 1.117 and
   Liberation Serif 1.107, against 1.15 in the heuristic. Caladea's larger value means Cambria lines measured with
   the bundled file will be taller than the heuristic gives.
+- **Wired, opt-in (2026-12-09).** `loadFontMeasurer` (`src/fontLoader.ts`) loads the font files asynchronously
+  and returns a measurer with the heuristic as fallback. `layoutDocument`, `relayout`, `renderPrintHTML` and
+  `createPaginationPlugin` all take a `measurer`, and every line height goes through it (paragraph breaking
+  included). The default is still the heuristic, so nothing changes until an app passes a measurer. Pagination
+  can also measure with `measure: 'model'` (text wrapped by the measurer) or `measure: 'dom'` (rendered line
+  boxes, with the model as fallback when there is no layout). See "How to opt in" below.
 - `DEFAULT_LINE_FACTORS` is empty. No Word measurement is in the repository, so no factor is set.
 - The metric parity test (browser against the server renderer) has not been run.
+
+## How to opt in
+
+Load the font files, then pass the measurer to every consumer that must agree on breaks:
+
+```ts
+import {
+  createPaginationPlugin,
+  layoutDocument,
+  loadFontMeasurer,
+  renderPrintHTML,
+} from '@amusendame/beakblock-layout';
+
+const measurer = await loadFontMeasurer({
+  fonts: {
+    Carlito: { regular: '/fonts/Carlito-Regular.ttf', bold: '/fonts/Carlito-Bold.ttf', italic: '/fonts/Carlito-Italic.ttf', boldItalic: '/fonts/Carlito-BoldItalic.ttf' },
+    Caladea: { regular: '/fonts/Caladea-Regular.ttf', bold: '/fonts/Caladea-Bold.ttf' },
+  },
+  onError: (family, variant, error) => console.warn('font not used', family, variant, error),
+});
+
+const layout = layoutDocument(ir, { measurer });
+const html = renderPrintHTML(ir, layout, { measurer });
+const pagination = createPaginationPlugin({
+  getLayout: () => layout,
+  pageSetup: ir.sections[0].pageSetup,
+  measure: 'dom', // 'block' (default), 'model' or 'dom'
+  measurer,
+});
+```
+
+In Node, read the bytes with `fs.readFile` and pass a `Uint8Array` instead of a URL. Families that are not
+supplied, or that fail to load or parse, are measured by the heuristic, and `onError` says which.
+
+`measure` choices for the pagination plugin: `'block'` keeps the rendered block heights (no measurer used);
+`'model'` estimates with the measurer and needs no DOM; `'dom'` cuts paragraphs at rendered line boxes and falls
+back to `'model'` when the editor is not laid out. Calibrated line factors are not set by default (see the
+Follow-ups), so opting in changes the metrics to the font files' own values, not to Word's.
 
 ## Consequences
 
 - Office users see Calibri and Cambria in Word. LibreOffice users see Carlito and Caladea, which have the same
   metrics, so page counts should match. The fidelity report uses LibreOffice, so it tests this assumption.
-- Until the font files are used in the editor and the line factors are calibrated against Word, line breaks
+- Until apps opt in (see "How to opt in") and the line factors are calibrated against Word, line breaks
   and line heights can differ from Office, most visibly for Cambria (Caladea), where the file's line height
-  is larger than the heuristic's.
+  is larger than the heuristic's. The default editor and print output still use the heuristic.
+- The DOM line-box mode (`measure: 'dom'`) is covered by unit tests with mocked rectangles only. It has not
+  been run in a browser, so the mid-paragraph widget placement and `posAtCoords` mapping are unverified.
 
 ## Follow-ups
 

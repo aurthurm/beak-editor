@@ -7,10 +7,14 @@ import { documentToIR } from '@amusendame/beakblock-ir';
 import type { IRDocument } from '@amusendame/beakblock-ir';
 import {
   createDomMeasurer,
+  createHeuristicMeasurer,
   createPaginationPlugin,
   layoutDocument,
+  loadFontMeasurer,
   renderPrintHTML,
   type LayoutResult,
+  type Measurer,
+  type PaginationMeasureMode,
 } from '@amusendame/beakblock-layout';
 import { buildOfficeSopDocument, officeSopEditorBlocks } from './demoData';
 import { Badge, Notice, Panel, ScenarioIntro, useEditorTick } from './common';
@@ -31,6 +35,30 @@ function pageOfBlock(layout: LayoutResult | null, blockId: string | null): numbe
   return 1;
 }
 
+const MODES: PaginationMeasureMode[] = ['block', 'model', 'dom'];
+
+const MODE_LABEL: Record<PaginationMeasureMode, string> = {
+  block: 'rendered block heights',
+  model: 'font metrics (model)',
+  dom: 'rendered line boxes (DOM)',
+};
+
+/** Measurement fonts served by app/api/fonts from packages/layout/fonts (fetched, not committed). */
+const FONT_FAMILIES = {
+  Carlito: {
+    regular: '/api/fonts/Carlito-Regular.ttf',
+    bold: '/api/fonts/Carlito-Bold.ttf',
+    italic: '/api/fonts/Carlito-Italic.ttf',
+    boldItalic: '/api/fonts/Carlito-BoldItalic.ttf',
+  },
+  Caladea: {
+    regular: '/api/fonts/Caladea-Regular.ttf',
+    bold: '/api/fonts/Caladea-Bold.ttf',
+    italic: '/api/fonts/Caladea-Italic.ttf',
+    boldItalic: '/api/fonts/Caladea-BoldItalic.ttf',
+  },
+};
+
 /** Print Preview renders the layout engine's print HTML in a sandboxed frame with no scripts. */
 function PrintPreviewFrame({ html }: { html: string }) {
   return (
@@ -43,15 +71,42 @@ function PrintPreviewFrame({ html }: { html: string }) {
   );
 }
 
+/** The editor is remounted per measurement mode, because the pagination plugin is created with the editor. */
 export function OfficeSopScenario(): ReactElement {
+  const [measureMode, setMeasureMode] = useState<PaginationMeasureMode>('dom');
+  return <OfficeSopEditor key={measureMode} measureMode={measureMode} onMeasureMode={setMeasureMode} />;
+}
+
+function OfficeSopEditor({
+  measureMode,
+  onMeasureMode,
+}: {
+  measureMode: PaginationMeasureMode;
+  onMeasureMode: (mode: PaginationMeasureMode) => void;
+}): ReactElement {
   const [initialBlocks] = useState<Block[]>(() => officeSopEditorBlocks());
   const [layoutState, setLayoutState] = useState<LayoutState | null>(null);
   const layoutRef = useRef<LayoutResult | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const getLayout = useCallback(() => layoutRef.current, []);
+  // Real font metrics replace the heuristic once the fonts have loaded. The plugin holds this
+  // delegating measurer, so it picks up the loaded fonts without being recreated.
+  const fontMeasurerRef = useRef<Measurer>(createHeuristicMeasurer());
+  const [fonts, setFonts] = useState<{ measurer: Measurer; families: string[] } | null>(null);
+  const fontsLoaded = fonts?.families ?? null;
+  const delegatingMeasurer = useMemo<Measurer>(
+    () => ({
+      measureText: (text, run, sizePt) => fontMeasurerRef.current.measureText(text, run, sizePt),
+      lineHeightPt: (sizePt, spacing, font) => fontMeasurerRef.current.lineHeightPt(sizePt, spacing, font),
+    }),
+    []
+  );
   // The pagination plugin calls this getter during its own updates, not during render.
-  // eslint-disable-next-line react-hooks/refs
-  const pagination = useMemo(() => createPaginationPlugin({ getLayout, showHeaders: true }), [getLayout]);
+  const pagination = useMemo(
+    // eslint-disable-next-line react-hooks/refs
+    () => createPaginationPlugin({ getLayout, showHeaders: true, measure: measureMode, measurer: delegatingMeasurer }),
+    [getLayout, measureMode, delegatingMeasurer]
+  );
 
   const editor = useBeakBlock({
     mode: 'office',
@@ -64,10 +119,32 @@ export function OfficeSopScenario(): ReactElement {
     if (!editor || editor.isDestroyed) return;
     const doc = buildOfficeSopDocument(editor.getDocument());
     const ir = documentToIR(doc);
-    const result = layoutDocument(ir, { measurer: createDomMeasurer() });
+    const result = layoutDocument(ir, { measurer: fonts?.measurer ?? createDomMeasurer() });
     layoutRef.current = result;
     setLayoutState({ ir, result });
-  }, [editor]);
+  }, [editor, fonts]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const failed = new Set<string>();
+    void loadFontMeasurer({
+      fonts: FONT_FAMILIES,
+      onError: (family) => failed.add(family),
+    }).then((measurer) => {
+      if (cancelled) return;
+      fontMeasurerRef.current = measurer;
+      setFonts({ measurer, families: Object.keys(FONT_FAMILIES).filter((family) => !failed.has(family)) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    // Re-measure the page breaks with the loaded fonts (the plugin re-measures on any transaction).
+    if (!fonts || !editor || editor.isDestroyed) return;
+    editor.pm.dispatch(editor.pm.createTransaction());
+  }, [fonts, editor]);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -94,8 +171,11 @@ export function OfficeSopScenario(): ReactElement {
 
   const printHtml = useMemo(() => {
     if (!layoutState) return '';
-    return renderPrintHTML(layoutState.ir, layoutState.result, { title: 'Gram stain procedure SOP-0042' });
-  }, [layoutState]);
+    return renderPrintHTML(layoutState.ir, layoutState.result, {
+      title: 'Gram stain procedure SOP-0042',
+      ...(fonts ? { measurer: fonts.measurer } : {}),
+    });
+  }, [layoutState, fonts]);
 
   const pages = useMemo(
     () => (layout ? layout.pages.map((page) => ({ number: page.number, label: `Page ${page.number}` })) : []),
@@ -152,7 +232,28 @@ export function OfficeSopScenario(): ReactElement {
               <dd>{firstPageHeader || '—'}</dd>
               <dt>Footer</dt>
               <dd>{firstPageFooter || '—'}</dd>
+              <dt>Breaks from</dt>
+              <dd data-testid="pagination-mode">{MODE_LABEL[measureMode]}</dd>
+              <dt>Fonts</dt>
+              <dd data-testid="pagination-fonts">
+                {fontsLoaded === null ? 'loading…' : fontsLoaded.length ? `${fontsLoaded.join(', ')} metrics` : 'heuristic (fonts not fetched)'}
+              </dd>
             </dl>
+            <p className="v2-muted">
+              Measure breaks by{' '}
+              {MODES.map((mode, index) => (
+                <span key={mode}>
+                  {index > 0 ? ' · ' : ''}
+                  {mode === measureMode ? (
+                    <strong>{mode}</strong>
+                  ) : (
+                    <button type="button" className="v2-link-btn" onClick={() => onMeasureMode(mode)}>
+                      {mode}
+                    </button>
+                  )}
+                </span>
+              ))}
+            </p>
             <p className="v2-muted">Page numbers come from the layout engine. Break positions are shown in Print Layout.</p>
           </Panel>
 

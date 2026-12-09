@@ -11,7 +11,7 @@
 
 import { documentToIR } from './fromDocument';
 import { irToDocument } from './toDocument';
-import type { IRBlock, IRImageBlock, IRInline } from './types';
+import type { IRBlock, IRImageBlock, IRInline, IRTable } from './types';
 
 /** Page setup used to wrap a single block for the normalising round trip (its value does not affect blocks). */
 const WRAP_PAGE = {
@@ -99,12 +99,15 @@ export function imageSignature(image: IRImageBlock): string {
  * ```
  */
 export function paragraphStructureSignature(runs: IRInline[]): string {
-  const shape = runs.map((item) => {
+  // Page breaks are left out: the editor has no page break inline, so they are not editable structure.
+  // A paragraph that holds one keeps its original bytes when it is otherwise unchanged.
+  const shape = runs.filter((item) => !(item.type === 'break' && item.kind === 'page')).map((item) => {
     switch (item.type) {
       case 'run':
         return { t: 'run', link: item.link, revision: item.revision };
       case 'field':
-        return { t: 'field', fieldType: item.fieldType, instr: item.instr, name: item.name, format: item.format, fallback: item.fallback };
+        // The editor writes the cached text as the fallback on every round trip; that is not an edit.
+        return { t: 'field', fieldType: item.fieldType, instr: item.instr, name: item.name, format: item.format, fallback: item.fallback ?? (item.cachedText || undefined) };
       case 'break':
         return { t: 'break', kind: item.kind };
       case 'image':
@@ -145,6 +148,42 @@ export function blockSignature(block: IRBlock): string {
     default:
       return stableStringify(block);
   }
+}
+
+/** Normalised property signatures of a table: its own props with the grid, and each row's and cell's props. */
+export interface TableHeadSignatures {
+  table: string;
+  rows: string[];
+  cells: string[][];
+}
+
+/**
+ * Property signatures of a table, its rows and its cells, after the editor round trip. Splice export
+ * compares them with the values recorded at import to decide whether the original `w:tblPr`, `w:trPr`
+ * and `w:tcPr` may be kept. The editor recomputes layout values (grid, cell widths), so the round trip
+ * is applied first, as for {@link blockSignature}.
+ *
+ * @example
+ * ```typescript
+ * tableHeadSignatures(table).rows[0] === origin.head; // the first row's props are unchanged
+ * ```
+ */
+export function tableHeadSignatures(table: IRTable): TableHeadSignatures {
+  const norm = editorNormalised(table);
+  const source = norm.type === 'table' ? norm : table;
+  return {
+    table: stableStringify({ props: source.props, grid: source.grid }, VOLATILE_KEYS),
+    rows: source.rows.map((row) => stableStringify(row.props, VOLATILE_KEYS)),
+    cells: source.rows.map((row) => row.cells.map((cell) => stableStringify(cell.props, VOLATILE_KEYS))),
+  };
+}
+
+/**
+ * Head of a content control: its tag. The editor keeps the tag but not the alias or the lock, so splice export
+ * compares only the tag and takes the other properties from the base `w:sdtPr`.
+ */
+export function sdtHeadSignature(block: { tag: string }): string {
+  return stableStringify({ tag: block.tag });
 }
 
 /**

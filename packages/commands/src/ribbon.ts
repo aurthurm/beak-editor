@@ -41,6 +41,8 @@ export function createDefaultRibbon(): RibbonDefinition {
               { command: 'format.underline', kind: 'toggle', size: 'small' },
               { command: 'format.strikethrough', kind: 'toggle', size: 'small' },
               { command: 'format.code', kind: 'toggle', size: 'small' },
+              { command: 'format.superscript', kind: 'toggle', size: 'small' },
+              { command: 'format.subscript', kind: 'toggle', size: 'small' },
               { command: 'format.textColor', kind: 'color', size: 'small' },
               { command: 'format.highlight', kind: 'color', size: 'small' },
               { command: 'format.clearFormatting', size: 'small' },

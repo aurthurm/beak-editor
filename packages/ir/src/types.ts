@@ -101,7 +101,10 @@ export interface IRSource {
 export interface IROoxmlOrigin {
   /** Package part the paragraph came from, for example `word/document.xml`. */
   part: string;
-  /** Index of the element among the part's body-level elements (w:body, w:hdr or w:ftr children). */
+  /**
+   * Index of the element among its parent's element children: the body, header or footer for top-level
+   * blocks, the cell or content control for nested blocks, the table for rows and the row for cells.
+   */
   index?: number;
   /** Exact original `<w:pPr>...</w:pPr>`, absent when the paragraph had no paragraph properties. */
   pPr?: string;
@@ -131,6 +134,12 @@ export interface IROoxmlOrigin {
    * fields, breaks); their text and props are compared through `text`, `paraProps` and `runs`.
    */
   signature?: string;
+  /**
+   * Normalised property signature of a table (`tableHeadSignatures`), of a row or cell (its own props), or of
+   * a content control (its tag, alias and lock). Splice export keeps the original `w:tblPr`, `w:trPr`,
+   * `w:tcPr` or `w:sdtPr` only while this value is unchanged.
+   */
+  head?: string;
 }
 
 /** Origin of an imported run: its character range in the paragraph's plain text and its raw `w:rPr`. */

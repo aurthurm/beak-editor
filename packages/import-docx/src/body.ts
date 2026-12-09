@@ -8,7 +8,7 @@
  * @module
  */
 
-import { blockSignature, paragraphStructureSignature } from '@amusendame/beakblock-ir';
+import { blockSignature, paragraphStructureSignature, sdtHeadSignature, tableHeadSignatures } from '@amusendame/beakblock-ir';
 import type {
   IRBlock,
   IRField,
@@ -93,9 +93,6 @@ interface OriginPiece {
   rPr?: string;
   props: RunProps;
 }
-
-/** Parents whose element children are the body-level elements counted by `IROoxmlOrigin.index`. */
-const BODY_LEVEL_PARENTS: ReadonlySet<string> = new Set(['body', 'hdr', 'ftr']);
 
 /**
  * Serialises a property element for {@link IROoxmlOrigin}. The `w` and `r` declarations are dropped,
@@ -684,7 +681,7 @@ function paragraphOrigin(
     signature: paragraphStructureSignature(runs),
   };
   const parent = p.parentElement;
-  if (parent && BODY_LEVEL_PARENTS.has(parent.localName)) origin.index = kids(parent).indexOf(p);
+  if (parent) origin.index = kids(parent).indexOf(p);
   const pPr = rawXml(pPrEl);
   if (pPr !== undefined) origin.pPr = pPr;
 
@@ -841,7 +838,8 @@ function tableBlock(tbl: Element, ctx: PartContext): IRTable {
   const look = tableLook(tblPr);
   if (look) props.look = look;
 
-  const rows = childrenNamed(tbl, 'tr').map((tr) => tableRow(tr, ctx));
+  const trs = childrenNamed(tbl, 'tr');
+  const rows = trs.map((tr) => tableRow(tr, ctx));
   let grid = childrenNamed(child(tbl, 'tblGrid'), 'gridCol').map((col) => wNum(col, 'w') ?? 0);
 
   const columns = Math.max(0, ...rows.map((row) => row.cells.reduce((sum, cell) => sum + cell.props.gridSpan, 0)));
@@ -849,7 +847,27 @@ function tableBlock(tbl: Element, ctx: PartContext): IRTable {
     const each = Math.round(9360 / Math.max(columns, 1));
     grid = Array.from({ length: columns }, (_, i) => grid[i] ?? each);
   }
-  return { type: 'table', props, grid, rows };
+  const table: IRTable = { type: 'table', props, grid, rows };
+  // Rows and cells record their own origin (element index, normalised props) so that splice export can keep
+  // the ones that did not change. The table's origin is recorded by the container that holds it.
+  const heads = tableHeadSignatures(table);
+  rows.forEach((row, r) => {
+    const tr = trs[r];
+    row.source = {
+      blockType: 'tableRow',
+      blockId: ctx.shared.nextId('tr'),
+      ooxml: { part: ctx.partPath, index: kids(tbl).indexOf(tr), packageHash: ctx.shared.packageHash, claims: 1, head: heads.rows[r] },
+    };
+    const tcs = childrenNamed(tr, 'tc');
+    row.cells.forEach((cell, c) => {
+      cell.source = {
+        blockType: 'tableCell',
+        blockId: ctx.shared.nextId('tc'),
+        ooxml: { part: ctx.partPath, index: kids(tr).indexOf(tcs[c]), packageHash: ctx.shared.packageHash, claims: 1, head: heads.cells[r]?.[c] },
+      };
+    });
+  });
+  return table;
 }
 
 function sdtBlock(sdt: Element, ctx: PartContext): IRBlock[] {
@@ -869,16 +887,13 @@ function sdtBlock(sdt: Element, ctx: PartContext): IRBlock[] {
 }
 
 /**
- * Converts a top-level body element and records its origin on every block it produced: the element index,
- * the number of blocks (`claims`), the package hash and, for non-paragraphs, a signature. Splice export
- * keeps the original element when all of its blocks are unchanged. Only `word/document.xml` body children
- * are recorded; nested blocks are kept by their table, content control or paragraph.
+ * Records the origin of every block a child element produced: the element's index among its parent's
+ * element children, the number of blocks it produced (`claims`), the package hash, and for non-paragraphs a
+ * signature. Tables and content controls also get a `head` (normalised props). Applied to every container
+ * (body, header, footer, table cell, content control), so splice export can keep unchanged elements at
+ * each level.
  */
-function topLevelBlocks(el: Element, ctx: PartContext): IRBlock[] {
-  const blocks = blockElement(el, ctx);
-  const parent = el.parentElement;
-  if (blocks.length === 0 || !parent || parent.localName !== 'body' || ctx.partPath !== 'word/document.xml') return blocks;
-  const index = kids(parent).indexOf(el);
+function recordOrigins(blocks: IRBlock[], index: number, ctx: PartContext): void {
   const claims = blocks.length;
   for (const block of blocks) {
     if (block.type === 'paragraph') {
@@ -889,6 +904,8 @@ function topLevelBlocks(el: Element, ctx: PartContext): IRBlock[] {
       continue;
     }
     const ooxml: IROoxmlOrigin = { part: ctx.partPath, index, packageHash: ctx.shared.packageHash, claims, signature: blockSignature(block) };
+    if (block.type === 'table') ooxml.head = tableHeadSignatures(block).table;
+    if (block.type === 'sdt') ooxml.head = sdtHeadSignature(block);
     if (block.type === 'image') {
       block.source = { ...(block.source ?? { blockType: 'image', blockId: ctx.shared.nextId('img') }), ooxml };
     } else if (block.type === 'table') {
@@ -899,6 +916,12 @@ function topLevelBlocks(el: Element, ctx: PartContext): IRBlock[] {
       block.source.ooxml = ooxml;
     }
   }
+}
+
+/** Converts a child element of a container and records its origins (see {@link recordOrigins}). */
+function elementBlocks(el: Element, index: number, ctx: PartContext): IRBlock[] {
+  const blocks = blockElement(el, ctx);
+  recordOrigins(blocks, index, ctx);
   return blocks;
 }
 
@@ -925,7 +948,7 @@ function blockElement(el: Element, ctx: PartContext): IRBlock[] {
 
 /** Converts the block-level children of a container (body, cell, header, content control). */
 export function blockChildren(container: Element, ctx: PartContext): IRBlock[] {
-  return kids(container).flatMap((el) => blockElement(el, ctx));
+  return kids(container).flatMap((el, index) => elementBlocks(el, index, ctx));
 }
 
 /** Page setup from a `w:sectPr` element, with A4 and 1-inch defaults. */
@@ -1029,15 +1052,15 @@ export function parseBodySections(body: Element, ctx: PartContext, newId: (prefi
     sections.push(section);
   };
 
-  for (const el of kids(body)) {
+  for (const [index, el] of kids(body).entries()) {
     if (el.localName === 'sectPr') continue;
     if (el.localName === 'p' && child(child(el, 'pPr'), 'sectPr')) {
-      pending.push(...topLevelBlocks(el, ctx));
+      pending.push(...elementBlocks(el, index, ctx));
       close(child(child(el, 'pPr'), 'sectPr'), pending);
       pending = [];
       continue;
     }
-    pending.push(...topLevelBlocks(el, ctx));
+    pending.push(...elementBlocks(el, index, ctx));
   }
 
   const finalSect = child(body, 'sectPr');

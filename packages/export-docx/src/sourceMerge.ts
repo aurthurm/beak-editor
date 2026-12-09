@@ -347,11 +347,12 @@ const RUN_GROUPS: ReadonlyArray<{ keys: readonly string[]; names: readonly strin
 ];
 
 /**
- * Run props the editor cannot express (it has no font, highlight, vertical alignment or character
- * style fields). An imported run therefore loses them on the way through the editor, and a missing
- * value must not be read as "removed". They are rewritten only when they hold a value.
+ * Run props the editor cannot express (it has no character style field). A missing value is not read
+ * as "removed" for these, so they are rewritten only when they hold a value. Font, highlight and
+ * vertical alignment are editable (fontFamily, highlight, superscript and subscript marks), so a
+ * missing value there is a real removal.
  */
-const NOT_EDITABLE_RUN_KEYS: ReadonlySet<string> = new Set(['styleId', 'font', 'highlight', 'vertAlign']);
+const NOT_EDITABLE_RUN_KEYS: ReadonlySet<string> = new Set(['styleId']);
 
 /**
  * Updates an original `w:rFonts`. The new name goes to `w:ascii` and `w:hAnsi`; `w:cs` and
@@ -452,7 +453,16 @@ export function paragraphPropsChanged(origin: IROoxmlOrigin, props: ParaProps): 
   const snapshot = (origin.paraProps ?? {}) as Record<string, unknown>;
   const current = props as Record<string, unknown>;
   if (!sameValue(current.numbering, snapshot.numbering)) return true;
-  return PARA_GROUPS.some((group) => !group.keys.every((key) => sameValue(current[key], snapshot[key])));
+  return PARA_GROUPS.some((group) => !group.keys.every((key) => sameParaValue(key, current[key], snapshot[key])));
+}
+
+/**
+ * Compares one paragraph prop with its imported value. A left alignment equals no alignment: the editor
+ * writes `left` on every paragraph, while an import without `w:jc` reads as no value.
+ */
+function sameParaValue(key: string, a: unknown, b: unknown): boolean {
+  const normal = (value: unknown) => (key === 'align' && value === 'left' ? undefined : value);
+  return sameValue(normal(a), normal(b));
 }
 
 /**

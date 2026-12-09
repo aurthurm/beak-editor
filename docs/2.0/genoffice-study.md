@@ -225,10 +225,10 @@ behaviour.
 | 3 | Report dropped properties | ✅ `run-property-unmodelled`, `paragraph-property-unmodelled`, `run-property-dropped` |
 | 4 | Origin anchors in the IR | ✅ `IRSource.ooxml` (raw `pPr`, raw `rPr` per run, snapshot, index, package hash, signature) |
 | 5 | Merge instead of rewrite | ✅ `sourceMerge.ts`; unchanged groups byte-identical, edits in schema order; runs aligned by common prefix and suffix |
-| 6 | Splice export mode | ✅ `spliceDocx(ir, basePackage)`; top-level blocks only (see status.md for limits) |
+| 6 | Splice export mode | ✅ `spliceDocx(ir, basePackage)`; nested rows, cells, cell paragraphs and content controls; header and footer parts spliced paragraph by paragraph; every section's `sectPr` kept unless changed (see status.md for the remaining limits) |
 | 7 | Signature-based dirty detection | ✅ `packages/ir/src/signature.ts`, used by splice |
-| 8 | Real font metrics | 🟡 `createFontMeasurer` and `fetch-fonts`; not yet wired into the editor or print, and no Word-calibrated line factors |
-| 9 | DOM line-box measurer in the editor | ❌ Not started |
+| 8 | Real font metrics | 🟡 `loadFontMeasurer` (async, URL or bytes, heuristic fallback per family) and `createFontMeasurer`. Every layout path, print and the pagination plugin take a `measurer`, and paragraph line heights go through it. Opt-in: the default is still the heuristic. The Next.js Office SOP demo loads Carlito and Caladea through `app/api/fonts` and uses them for layout, print and pagination (checked in Chrome). No Word-calibrated line factors yet, and the browser-versus-server parity test has not been run |
+| 9 | DOM line-box measurer in the editor | 🟡 `createDomLineMeasurer` and `measure: 'dom'` in the pagination plugin: rendered line boxes per paragraph, a paragraph is cut at the first line that does not fit, page-break widgets are excluded from the measurement, and it falls back to the model without layout. Default mode in the Office SOP demo (switchable to `block` and `model`). Checked in Chrome: content between breaks stays within the A4 content height, breaks at the start of a list item or table move before it, and breaks between table rows draw as a full-width row. Default boundary styles (`PAGINATION_CSS`) are injected. Widow and orphan control is not applied to line splits |
 | 10 | Word truths ledger | 🟡 Ledger, tests and CI coverage check; 10 truths, all taken from the specification, none observed in Word |
 | 11 | DOCX schema validation | ✅ `tools/ooxml-validate`; all 20 corpus exports pass |
 | 12 | Real anonymised Word files in the corpus | ❌ Needs documents from users |

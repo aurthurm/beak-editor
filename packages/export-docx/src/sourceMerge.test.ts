@@ -102,14 +102,31 @@ describe('mergeRunProps', () => {
     expect(merged).toBe('');
   });
 
-  it('does not treat a missing editor-inexpressible value as a removal', () => {
+  it('removes a cleared font and highlight, and keeps them when only bold changes', () => {
     const origin = runOrigin('<w:rPr><w:rFonts w:ascii="Calibri"/><w:highlight w:val="yellow"/></w:rPr>', {
       font: 'Calibri',
       highlight: 'yellow',
     });
-    expect(mergeRunProps(origin, { bold: true }, createFontResolver())).toBe(
+    expect(mergeRunProps(origin, { bold: true }, createFontResolver())).toBe('<w:rPr><w:b/></w:rPr>');
+    expect(mergeRunProps(origin, { font: 'Calibri', highlight: 'yellow', bold: true }, createFontResolver())).toBe(
       '<w:rPr><w:rFonts w:ascii="Calibri"/><w:b/><w:highlight w:val="yellow"/></w:rPr>',
     );
+  });
+
+  it('writes a changed highlight as a named colour at its schema position', () => {
+    const origin = runOrigin('<w:rPr><w:rFonts w:ascii="Calibri"/><w:highlight w:val="yellow"/></w:rPr>', {
+      font: 'Calibri',
+      highlight: 'yellow',
+    });
+    expect(mergeRunProps(origin, { font: 'Calibri', highlight: 'red' }, createFontResolver())).toBe(
+      '<w:rPr><w:rFonts w:ascii="Calibri"/><w:highlight w:val="red"/></w:rPr>',
+    );
+  });
+
+  it('writes a changed vertical alignment and removes it when cleared', () => {
+    const origin = runOrigin('<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>', { vertAlign: 'superscript' });
+    expect(mergeRunProps(origin, { vertAlign: 'subscript' }, createFontResolver())).toBe('<w:rPr><w:vertAlign w:val="subscript"/></w:rPr>');
+    expect(mergeRunProps(origin, {}, createFontResolver())).toBe('');
   });
 
   it('returns null for a run without an original rPr', () => {

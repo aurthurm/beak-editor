@@ -48,6 +48,10 @@ const CLEARABLE_MARKS = [
   'textColor',
   'backgroundColor',
   'fontSize',
+  'fontFamily',
+  'highlight',
+  'superscript',
+  'subscript',
 ];
 
 /** Generate a block identifier. Uses `crypto.randomUUID` when available. */
@@ -661,6 +665,125 @@ export function createBuiltInCommands(): CommandDefinition[] {
         const value = typeof color === 'string' && color ? color : '#ffff00';
         return runChanging(editor, () => editor.setBackgroundColor(value));
       },
+    },
+    {
+      id: 'format.fontFamily',
+      label: 'Font family',
+      description: 'Set the font family of the selection. Args: { family: string }',
+      icon: 'type',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'fontFamily'),
+      isActive: ({ editor }) => hasMark(editor, 'fontFamily') && editor.pm.isMarkActive('fontFamily'),
+      run: ({ editor, args }) => {
+        const family = readArgs({ editor, args }).family;
+        if (typeof family !== 'string' || !family.trim()) return false;
+        return runChanging(editor, () => editor.setFontFamily(family));
+      },
+    },
+    {
+      id: 'format.clearFontFamily',
+      label: 'Clear font family',
+      description: 'Remove the font family override from the selection',
+      icon: 'type',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'fontFamily'),
+      run: ({ editor }) => runChanging(editor, () => editor.removeFontFamily()),
+    },
+    {
+      id: 'format.fontSize',
+      label: 'Font size',
+      description: 'Set the font size of the selection in points. Args: { size: number }',
+      icon: 'type',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'fontSize'),
+      isActive: ({ editor }) => hasMark(editor, 'fontSize') && editor.pm.isMarkActive('fontSize'),
+      run: ({ editor, args }) => {
+        const raw = readArgs({ editor, args }).size;
+        const size = typeof raw === 'string' ? Number.parseFloat(raw) : raw;
+        if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return false;
+        return runChanging(editor, () => editor.setFontSize(size));
+      },
+    },
+    {
+      id: 'format.clearFontSize',
+      label: 'Clear font size',
+      description: 'Remove the font size override from the selection',
+      icon: 'type',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'fontSize'),
+      run: ({ editor }) => runChanging(editor, () => editor.removeFontSize()),
+    },
+    {
+      id: 'format.textHighlight',
+      label: 'Text highlight',
+      description: 'Highlight the selection with a Word highlighter colour. Args: { color?: string } (default yellow)',
+      icon: 'highlighter',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'highlight'),
+      isActive: ({ editor }) => hasMark(editor, 'highlight') && editor.pm.isMarkActive('highlight'),
+      run: ({ editor, args }) => {
+        const color = readArgs({ editor, args }).color;
+        const value = typeof color === 'string' && color ? color : '#FFFF00';
+        return runChanging(editor, () => editor.setTextHighlight(value));
+      },
+    },
+    {
+      id: 'format.clearTextHighlight',
+      label: 'Clear text highlight',
+      description: 'Remove the text highlight from the selection',
+      icon: 'highlighter',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'highlight'),
+      run: ({ editor }) => runChanging(editor, () => editor.removeTextHighlight()),
+    },
+    {
+      id: 'format.superscript',
+      label: 'Superscript',
+      description: 'Toggle superscript on the selection (clears subscript)',
+      icon: 'superscript',
+      group: 'Font',
+      shortcut: 'Mod-.',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'superscript'),
+      isActive: ({ editor }) => hasMark(editor, 'superscript') && editor.pm.isMarkActive('superscript'),
+      run: ({ editor }) => editor.toggleSuperscript(),
+    },
+    {
+      id: 'format.subscript',
+      label: 'Subscript',
+      description: 'Toggle subscript on the selection (clears superscript)',
+      icon: 'subscript',
+      group: 'Font',
+      shortcut: 'Mod-,',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && hasMark(editor, 'subscript'),
+      isActive: ({ editor }) => hasMark(editor, 'subscript') && editor.pm.isMarkActive('subscript'),
+      run: ({ editor }) => editor.toggleSubscript(),
+    },
+    {
+      id: 'format.clearVerticalAlign',
+      label: 'Clear superscript and subscript',
+      description: 'Return the selection to normal vertical position',
+      icon: 'subscript',
+      group: 'Font',
+      operation: 'formatText',
+      repeatable: true,
+      isEnabled: ({ editor }) => editor.isEditable && (hasMark(editor, 'superscript') || hasMark(editor, 'subscript')),
+      run: ({ editor }) => runChanging(editor, () => editor.removeVerticalAlign()),
     },
     {
       id: 'format.clearFormatting',

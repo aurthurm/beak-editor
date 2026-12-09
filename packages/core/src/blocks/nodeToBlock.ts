@@ -351,6 +351,18 @@ export function marksToStyles(marks: readonly Mark[]): TextStyles {
       case 'fontSize':
         styles.fontSize = Number(mark.attrs.size || 0) || undefined;
         break;
+      case 'fontFamily':
+        if (mark.attrs.family) styles.fontFamily = String(mark.attrs.family);
+        break;
+      case 'highlight':
+        styles.highlight = String(mark.attrs.color || '');
+        break;
+      case 'superscript':
+        styles.superscript = true;
+        break;
+      case 'subscript':
+        styles.subscript = true;
+        break;
       case 'insertion':
         styles.revision = revisionFromMark('insert', mark.attrs);
         break;

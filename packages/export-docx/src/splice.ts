@@ -31,20 +31,25 @@ import {
   paragraphStructureSignature,
   stableStringify,
 } from '@amusendame/beakblock-ir';
+import { sdtHeadSignature, tableHeadSignatures } from '@amusendame/beakblock-ir';
 import type {
   IRBlock,
   IRDocument,
-  IRHeaderFooterSet,
   IROoxmlOrigin,
   IRParagraph,
+  IRSdt,
   IRSection,
+  IRTable,
+  IRTableCell,
+  IRTableRow,
 } from '@amusendame/beakblock-ir';
 
 import { createFontResolver, pPr } from './formatting';
 import type { FontResolver } from './formatting';
 import { ZIP_OPTIONS } from './export';
 import { paragraphPropsChanged, runPropsChanged, elementSpans, splitRoot, topLevelChildren } from './sourceMerge';
-import { CONTENT_TYPES, numberingMaps, numberingXml, REL_TYPES, stylesXml, XML_DECL } from './parts';
+import type { ElementSpan } from './sourceMerge';
+import { CONTENT_TYPES, numberingMaps, numberingXml, REL_TYPES, Rels, stylesXml, WORD_NS, XML_DECL } from './parts';
 import type { NumberingMaps } from './parts';
 import { DEFAULT_SECTION, DocxWriter, plainText } from './writer';
 import type { PassthroughPartOutput } from './writer';
@@ -59,6 +64,19 @@ export interface SpliceSummary {
   /** Blocks generated without an origin (new content). */
   inserted: number;
   /** Base body elements that no block claims any more. */
+  deleted: number;
+  /**
+   * Elements inside the top-level blocks that were regenerated (rows, cells, paragraphs, content controls):
+   * how many were kept byte for byte, regenerated, inserted or deleted. Absent counts are zero.
+   */
+  nested?: SpliceCounts;
+}
+
+/** Element counts of a splice, see {@link SpliceSummary.nested}. */
+export interface SpliceCounts {
+  kept: number;
+  regenerated: number;
+  inserted: number;
   deleted: number;
 }
 
@@ -76,6 +94,7 @@ const DOCUMENT_PART = 'word/document.xml';
 const DOCUMENT_RELS = 'word/_rels/document.xml.rels';
 const STYLES_PART = 'word/styles.xml';
 const NUMBERING_PART = 'word/numbering.xml';
+const PKG_REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 
 /**
  * Body elements the importer never turns into blocks. They are kept in place when no block claims them,
@@ -100,8 +119,6 @@ const NAMESPACE_URI: Readonly<Record<string, string>> = {
   pic: 'http://schemas.openxmlformats.org/drawingml/2006/picture',
 };
 
-const SECTION_TYPES = ['default', 'first', 'even'] as const;
-
 /** Decodes UTF-8 bytes. */
 function textOf(bytes: Uint8Array): string {
   return new TextDecoder('utf-8').decode(bytes);
@@ -119,33 +136,6 @@ function unescapeXml(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
-/** Text of the `w:t` elements in a fragment, without whitespace. Used to compare header and footer text. */
-function xmlText(xml: string): string {
-  const parts = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((match) => unescapeXml(match[1]));
-  return parts.join('').replace(/\s+/g, '');
-}
-
-/** Text of IR blocks, without whitespace. Used to compare header and footer text. */
-function blocksText(blocks: IRBlock[]): string {
-  return blocks
-    .map((block) => {
-      switch (block.type) {
-        case 'paragraph':
-          return block.runs.map(plainText).join('');
-        case 'table':
-          return block.rows.map((row) => row.cells.map((cell) => blocksText(cell.blocks)).join('')).join('');
-        case 'sdt':
-          return blocksText(block.blocks);
-        case 'passthrough':
-          return xmlText(block.xml);
-        default:
-          return '';
-      }
-    })
-    .join('')
-    .replace(/\s+/g, '');
-}
-
 /** Relationship id to target, read from a `.rels` part. */
 function relationshipTargets(xml: string): Map<string, string> {
   const targets = new Map<string, string>();
@@ -157,7 +147,10 @@ function relationshipTargets(xml: string): Map<string, string> {
   return targets;
 }
 
-/** The section properties of the IR as a comparable string (page setup, title page, header and footer text). */
+/**
+ * The section properties of the IR as a comparable string: page setup, title page and columns. Header and
+ * footer parts are spliced on their own, so their content is not part of the summary.
+ */
 export function sectionSummary(section: IRSection): string {
   const page = section.pageSetup;
   return stableStringify({
@@ -166,26 +159,14 @@ export function sectionSummary(section: IRSection): string {
     margins: page.margins,
     columns: page.columns ?? null,
     titlePage: section.titlePage === true,
-    headers: headerFooterText(section.headers),
-    footers: headerFooterText(section.footers),
   });
-}
-
-function headerFooterText(set: IRHeaderFooterSet | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!set) return out;
-  for (const type of SECTION_TYPES) {
-    const blocks = set[type];
-    if (blocks) out[type] = blocksText(blocks);
-  }
-  return out;
 }
 
 /**
  * The same summary as {@link sectionSummary}, read from a base `w:sectPr`. Missing attributes take the
  * importer's defaults, so a base section that the importer read gives the same summary as its IR section.
  */
-export function baseSectionSummary(sectPr: string, rels: Map<string, string>, files: Record<string, Uint8Array>): string {
+export function baseSectionSummary(sectPr: string): string {
   const attrs = (tag: string, source: string): Record<string, string> => {
     const match = new RegExp(`<${tag}\\b([^>]*)>`).exec(source);
     const out: Record<string, string> = {};
@@ -198,17 +179,6 @@ export function baseSectionSummary(sectPr: string, rels: Map<string, string>, fi
   const pgMar = attrs('w:pgMar', sectPr);
   const cols = attrs('w:cols', sectPr);
   const count = cols['w:num'] === undefined ? undefined : Number(cols['w:num']);
-  const headers: Record<string, string> = {};
-  const footers: Record<string, string> = {};
-  for (const match of sectPr.matchAll(/<w:(headerReference|footerReference)\b[^>]*\/>/g)) {
-    const ref = match[0];
-    const type = /\sw:type="([^"]*)"/.exec(ref)?.[1] ?? 'default';
-    const rid = /\sr:id="([^"]*)"/.exec(ref)?.[1] ?? '';
-    const target = rels.get(rid);
-    const part = target === undefined ? undefined : files[`word/${target}`];
-    const text = part === undefined ? '' : xmlText(textOf(part));
-    (match[1] === 'headerReference' ? headers : footers)[type] = text;
-  }
   return stableStringify({
     size: { widthTwips: num(pgSz['w:w'], 11906), heightTwips: num(pgSz['w:h'], 16838) },
     orientation: pgSz['w:orient'] === 'landscape' ? 'landscape' : 'portrait',
@@ -223,9 +193,28 @@ export function baseSectionSummary(sectPr: string, rels: Map<string, string>, fi
     },
     columns: count !== undefined && count > 1 ? { count, spaceTwips: num(cols['w:space'], 720) } : null,
     titlePage: /<w:titlePg\b/.test(sectPr),
-    headers,
-    footers,
   });
+}
+
+/** Header and footer references of a base `w:sectPr`, keyed `header:default` and so on, with their relationship. */
+function referencesOf(sectPr: string, targets: Map<string, string>): Map<string, { rid: string; path: string }> {
+  const out = new Map<string, { rid: string; path: string }>();
+  for (const match of sectPr.matchAll(/<w:(headerReference|footerReference)\b[^>]*\/>/g)) {
+    const ref = match[0];
+    const kind = match[1] === 'headerReference' ? 'header' : 'footer';
+    const type = /\sw:type="([^"]*)"/.exec(ref)?.[1] ?? 'default';
+    const rid = /\sr:id="([^"]*)"/.exec(ref)?.[1];
+    const target = rid === undefined ? undefined : targets.get(rid);
+    if (rid === undefined || target === undefined) continue;
+    out.set(`${kind}:${type}`, { rid, path: target.startsWith('/') ? target.slice(1) : `word/${target}` });
+  }
+  return out;
+}
+
+/** A relationships part with extra `Relationship` elements (given as inner XML) appended. */
+function mergeRelationships(base: string | undefined, inner: string): string {
+  if (base === undefined) return `${XML_DECL}<Relationships xmlns="${PKG_REL}">${inner}</Relationships>`;
+  return addRelationshipsFrom(base, inner);
 }
 
 /** Text of a plain paragraph as the writer sees it (run text, field results, line breaks). */
@@ -292,6 +281,7 @@ interface NumberingPlan {
 export function planNumbering(defs: NumberingDefinitions, baseXml: string | undefined, fonts: FontResolver): NumberingPlan {
   if (baseXml === undefined) {
     const maps = numberingMaps(defs);
+    if (Object.keys(defs.abstract).length === 0 && Object.keys(defs.instances).length === 0) return { maps };
     return { maps, created: numberingXml(defs, maps, fonts) };
   }
   const baseAbstract = new Set([...baseXml.matchAll(/<w:abstractNum\b[^>]*\sw:abstractNumId="(\d+)"/g)].map((m) => Number(m[1])));
@@ -397,9 +387,9 @@ function addContentTypes(xml: string, overrides: Array<[string, string]>, defaul
 }
 
 /** Declares the namespace prefixes used by generated markup on the root element, when the base lacks them. */
-function ensureNamespaces(doc: string, generated: string): string {
+function ensureNamespaces(doc: string, generated: string, rootName = 'w:document'): string {
   const used = new Set([...generated.matchAll(/<\/?([A-Za-z_][\w.-]*):/g)].map((m) => m[1]));
-  const root = /<w:document\b[^>]*>/.exec(doc);
+  const root = new RegExp(`<${rootName}\\b[^>]*>`).exec(doc);
   if (!root) return doc;
   let tag = root[0];
   for (const prefix of used) {
@@ -424,9 +414,454 @@ function maxDocumentId(xml: string): number {
   return max;
 }
 
+/** The `w:sectPr` inside a paragraph's properties, as written in the base, or `undefined`. */
+function sectPrOfParagraph(xml: string): string | undefined {
+  return /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/.exec(xml)?.[0];
+}
+
+/** Property elements of a container. They belong to their owner and are never counted as content. */
+const PROPERTY_NAMES: ReadonlySet<string> = new Set(['w:pPr', 'w:tblPr', 'w:tblGrid', 'w:trPr', 'w:tcPr', 'w:sdtPr', 'w:sdtEndPr']);
+
+/** Element counts, built up while a container is spliced. */
+interface Tally {
+  kept: number;
+  regenerated: number;
+  inserted: number;
+  deleted: number;
+}
+
+function zeroTally(): Tally {
+  return { kept: 0, regenerated: 0, inserted: 0, deleted: 0 };
+}
+
+function addTally(into: Tally, from: Tally): void {
+  into.kept += from.kept;
+  into.regenerated += from.regenerated;
+  into.inserted += from.inserted;
+  into.deleted += from.deleted;
+}
+
+/** Children of a container of the base: the text they are cut from and their element spans. */
+interface Container {
+  text: string;
+  spans: ElementSpan[];
+}
+
+/** An element of the base: its XML, the inner XML of its children and their spans. */
+interface BaseElement {
+  xml: string;
+  inner: string;
+  spans: ElementSpan[];
+}
+
+/** Result of splicing an element or a list of children. */
+interface Rendered {
+  /** XML written in place of the element or the children, without the gap before the first one. */
+  xml: string;
+  /** True when `xml` is the base's bytes, unchanged. */
+  kept: boolean;
+  /** Statuses of the direct children (reported when the element is regenerated). */
+  direct: Tally;
+  /** Statuses of everything below the direct children, inside regenerated children. */
+  deep: Tally;
+  /** True when the XML ends with a paragraph. */
+  paragraph: boolean;
+}
+
+/** One body or container item: a block, and the section break written after it. */
+interface SpliceItem {
+  block?: IRBlock;
+  sectPr?: string;
+}
+
+interface SpliceScope {
+  writer: DocxWriter;
+  packageHash: string;
+}
+
+/** The base element that `span` cuts from `text`. `undefined` when its children cannot be read. */
+function elementOf(text: string, span: ElementSpan): BaseElement | undefined {
+  const xml = text.slice(span.start, span.end);
+  const inner = splitRoot(xml, span.name)?.inner;
+  if (inner === undefined) return undefined;
+  const spans = elementSpans(inner, 0, inner.length);
+  if (spans === null) return undefined;
+  return { xml, inner, spans };
+}
+
+/** Base bytes of a span with the gap before it. */
+function spanXml(text: string, span: ElementSpan): string {
+  return span.gap + text.slice(span.start, span.end);
+}
+
+/** The span of the base element an origin points at, when the origin belongs to this container and package. */
+function originSpan(scope: SpliceScope, part: string, container: Container, origin: IROoxmlOrigin | undefined, name?: string): ElementSpan | undefined {
+  if (!origin || origin.part !== part || origin.packageHash !== scope.packageHash || origin.index === undefined) return undefined;
+  const span = container.spans[origin.index];
+  if (!span || (name !== undefined && span.name !== name)) return undefined;
+  return span;
+}
+
+/** Adds the statuses of a child to the tallies of its parent. */
+function absorb(parent: { direct: Tally; deep: Tally }, child: Rendered, hadOrigin: boolean): void {
+  if (child.kept) {
+    parent.direct.kept += 1;
+    return;
+  }
+  if (hadOrigin) parent.direct.regenerated += 1;
+  else parent.direct.inserted += 1;
+  addTally(parent.deep, child.direct);
+  addTally(parent.deep, child.deep);
+}
+
+/** `true` when a base cell or placeholder holds `w:vMerge` continue. */
+function continuesMerge(text: string, span: ElementSpan): boolean {
+  return /<w:vMerge\s*\/>|<w:vMerge\s+w:val="continue"\s*\/>/.test(text.slice(span.start, span.end));
+}
+
+/**
+ * Splices the children of one container (body, header, table cell, content control) against the base
+ * children of that container. A child that its origin still matches and that is unchanged keeps its bytes;
+ * tables, rows, cells and content controls recurse so that only the changed parts are written again.
+ */
+function spliceBlocks(scope: SpliceScope, part: string, container: Container, items: SpliceItem[], ensureParagraph: boolean): Rendered {
+  const { text, spans } = container;
+  const claimed = new Set<number>();
+  const direct = zeroTally();
+  const deep = zeroTally();
+  const pieces: string[] = [];
+  let kept = true;
+  let paragraph = false;
+
+  // Blocks grouped by the base element they came from, and the section break that element must carry.
+  const groups = new Map<number, IRBlock[]>();
+  const breakAt = new Map<number, string>();
+  for (const item of items) {
+    if (!item.block) continue;
+    const origin = item.block.source?.ooxml;
+    if (!originSpan(scope, part, container, origin)) continue;
+    const index = origin!.index as number;
+    groups.set(index, [...(groups.get(index) ?? []), item.block]);
+    if (item.sectPr !== undefined) breakAt.set(index, item.sectPr);
+  }
+
+  let flushed = -1;
+  // Emits unclaimed elements that are kept in place (bookmarks and similar) before body element `index`.
+  const flushBefore = (index: number): void => {
+    for (let i = flushed + 1; i < index && i < spans.length; i += 1) {
+      if (!claimed.has(i) && KEEP_UNCLAIMED.has(spans[i].name)) pieces.push(spanXml(text, spans[i]));
+    }
+    flushed = Math.max(flushed, index - 1);
+  };
+
+  interface Decision {
+    kept: boolean;
+    /** Set for a table or content control that is spliced recursively. */
+    container?: Rendered;
+  }
+  const decided = new Map<number, Decision>();
+  const decide = (index: number, span: ElementSpan): Decision => {
+    const list = groups.get(index) ?? [];
+    const first = list[0];
+    if (list.length === 1 && first.type === 'table' && span.name === 'w:tbl') {
+      const base = elementOf(text, span);
+      return { kept: false, container: renderTable(scope, part, base, first) };
+    }
+    if (list.length === 1 && first.type === 'sdt' && span.name === 'w:sdt') {
+      const base = elementOf(text, span);
+      return { kept: false, container: renderSdt(scope, part, base, first) };
+    }
+    const claims = first.source?.ooxml?.claims ?? list.length;
+    const own = span.name === 'w:p' ? sectPrOfParagraph(text.slice(span.start, span.end)) : undefined;
+    const keep =
+      list.length === claims &&
+      own === breakAt.get(index) &&
+      list.every((block) => blockUnchanged(block, block.source?.ooxml as IROoxmlOrigin));
+    return { kept: keep };
+  };
+
+  for (const item of items) {
+    if (!item.block) {
+      pieces.push(sectionBreakParagraph(item.sectPr as string));
+      kept = false;
+      paragraph = true;
+      continue;
+    }
+    const block = item.block;
+    const origin = block.source?.ooxml;
+    const span = originSpan(scope, part, container, origin);
+    if (span && origin) {
+      const index = origin.index as number;
+      flushBefore(index);
+      let decision = decided.get(index);
+      if (!decision) {
+        decision = decide(index, span);
+        decided.set(index, decision);
+        claimed.add(index);
+        if (decision.container) {
+          const rendered = decision.container;
+          pieces.push(span.gap + rendered.xml);
+          absorb({ direct, deep }, rendered, true);
+        } else if (decision.kept) {
+          pieces.push(spanXml(text, span));
+        }
+      }
+      if (decision.container) {
+        if (item.sectPr !== undefined) pieces.push(sectionBreakParagraph(item.sectPr));
+        paragraph = false;
+        if (!decision.container.kept) kept = false;
+        continue;
+      }
+      if (decision.kept) {
+        direct.kept += 1;
+        paragraph = block.type === 'paragraph' || block.type === 'image';
+        continue;
+      }
+      // Not kept: this block is written again below.
+      kept = false;
+    } else {
+      kept = false;
+    }
+    const result = scope.writer.blockXml(block, item.sectPr);
+    pieces.push(result.xml);
+    paragraph = result.paragraph;
+    if (item.sectPr !== undefined && !result.consumed) pieces.push(sectionBreakParagraph(item.sectPr));
+    if (span) direct.regenerated += 1;
+    else direct.inserted += 1;
+  }
+  flushBefore(Number.POSITIVE_INFINITY);
+
+  // Unclaimed base content (other than property elements and kept elements) is deleted.
+  spans.forEach((span, index) => {
+    if (claimed.has(index) || PROPERTY_NAMES.has(span.name) || KEEP_UNCLAIMED.has(span.name)) return;
+    direct.deleted += 1;
+    kept = false;
+  });
+
+  if (ensureParagraph && !paragraph) {
+    pieces.push('<w:p/>');
+    paragraph = true;
+    kept = false;
+  }
+  return { xml: pieces.join(''), kept, direct, deep, paragraph };
+}
+
+/** Splices a table: the properties and each row, so that unchanged rows keep their bytes. */
+function renderTable(scope: SpliceScope, part: string, base: BaseElement | undefined, table: IRTable): Rendered {
+  const heads = tableHeadSignatures(table);
+  const frame = scope.writer.tableFrame(table);
+  const origin = table.source?.ooxml;
+  const headKept = base !== undefined && origin?.head === heads.table;
+  const tblPrSpan = base?.spans.find((span) => span.name === 'w:tblPr');
+  const gridSpan = base?.spans.find((span) => span.name === 'w:tblGrid');
+  const direct = zeroTally();
+  const deep = zeroTally();
+  const rowsXml: string[] = [];
+  const rowContainer: Container = base ? { text: base.inner, spans: base.spans } : { text: '', spans: [] };
+  const claimedRows = new Set<number>();
+  let rowsKept = true;
+
+  table.rows.forEach((row, r) => {
+    const rowOrigin = row.source?.ooxml;
+    const span = base ? originSpan(scope, part, rowContainer, rowOrigin, 'w:tr') : undefined;
+    const index = span ? (rowOrigin!.index as number) : undefined;
+    const rowBase = span && base && index !== undefined && !claimedRows.has(index) ? elementOf(base.inner, span) : undefined;
+    if (index !== undefined && rowBase) claimedRows.add(index);
+    const rendered = renderRow(scope, part, rowBase, row, heads.rows[r], heads.cells[r] ?? [], frame.grid);
+    absorb({ direct, deep }, rendered, rowBase !== undefined);
+    if (!rendered.kept) rowsKept = false;
+    rowsXml.push((rowBase && span ? span.gap : '') + rendered.xml);
+  });
+  // Base rows that no row claims are deleted; other base children (not properties or rows) are dropped too.
+  if (base) {
+    base.spans.forEach((span, index) => {
+      if (span.name === 'w:tr' && !claimedRows.has(index)) {
+        direct.deleted += 1;
+        rowsKept = false;
+      } else if (span.name !== 'w:tr' && span.name !== 'w:tblPr' && span.name !== 'w:tblGrid') {
+        rowsKept = false;
+      }
+    });
+  }
+  const propsKept = headKept && tblPrSpan !== undefined && gridSpan !== undefined;
+  if (base && headKept && rowsKept && propsKept) {
+    return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: false };
+  }
+  const tblPr = propsKept ? spanXml(base!.inner, tblPrSpan!) : `<w:tblPr>${frame.tblPr}</w:tblPr>`;
+  const grid = propsKept ? spanXml(base!.inner, gridSpan!) : `<w:tblGrid>${frame.gridXml}</w:tblGrid>`;
+  return { xml: `<w:tbl>${tblPr}${grid}${rowsXml.join('')}</w:tbl>`, kept: false, direct, deep, paragraph: false };
+}
+
+/** Splices a table row: its properties and each cell. */
+function renderRow(
+  scope: SpliceScope,
+  part: string,
+  base: BaseElement | undefined,
+  row: IRTableRow,
+  rowHead: string,
+  cellHeads: string[],
+  grid: number[],
+): Rendered {
+  const headKept = base !== undefined && row.source?.ooxml?.head === rowHead;
+  const trPrSpan = base?.spans.find((span) => span.name === 'w:trPr');
+  const trPr = headKept ? (trPrSpan && base ? spanXml(base.inner, trPrSpan) : '') : scope.writer.rowPropsXml(row);
+  const cellContainer: Container = base ? { text: base.inner, spans: base.spans } : { text: '', spans: [] };
+  const direct = zeroTally();
+  const deep = zeroTally();
+  const claimed = new Set<number>();
+  const cellsXml: string[] = [];
+  let cellsKept = true;
+  let column = 0;
+
+  row.cells.forEach((cell, j) => {
+    const cellOrigin = cell.source?.ooxml;
+    let index: number | undefined;
+    if (base && cellOrigin) {
+      const span = originSpan(scope, part, cellContainer, cellOrigin, 'w:tc');
+      if (span && !claimed.has(cellOrigin.index as number)) index = cellOrigin.index as number;
+    } else if (base && cell.props.vMerge === 'continue') {
+      // Vertical-merge placeholders carry no origin after an editor round trip; they pair with the base cell in place.
+      const candidates = base.spans.map((span, i) => ({ span, i })).filter(({ span }) => span.name === 'w:tc');
+      const candidate = candidates[j];
+      if (candidate && continuesMerge(base.inner, candidate.span) && !claimed.has(candidate.i)) index = candidate.i;
+    }
+    const span = index !== undefined ? base!.spans[index] : undefined;
+    if (index !== undefined) claimed.add(index);
+    const cellBase = span && base ? elementOf(base.inner, span) : undefined;
+    const rendered = renderCell(scope, part, cellBase, cell, cellHeads[j], grid, column);
+    column += cell.props.gridSpan || 1;
+    absorb({ direct, deep }, rendered, cellBase !== undefined);
+    if (!rendered.kept) cellsKept = false;
+    cellsXml.push((cellBase && span ? span.gap : '') + rendered.xml);
+  });
+  if (base) {
+    base.spans.forEach((span, index) => {
+      if (span.name === 'w:tc' && !claimed.has(index)) {
+        direct.deleted += 1;
+        cellsKept = false;
+      } else if (span.name !== 'w:tc' && span.name !== 'w:trPr') {
+        cellsKept = false;
+      }
+    });
+  }
+  if (base && headKept && cellsKept) return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: false };
+  return { xml: `<w:tr>${trPr}${cellsXml.join('')}</w:tr>`, kept: false, direct, deep, paragraph: false };
+}
+
+/** Splices a table cell: its properties and its paragraphs and nested blocks. */
+function renderCell(
+  scope: SpliceScope,
+  part: string,
+  base: BaseElement | undefined,
+  cell: IRTableCell,
+  cellHead: string,
+  grid: number[],
+  column: number,
+): Rendered {
+  // A placeholder without origin takes the base properties (its own are derived from the grid).
+  const headKept = base !== undefined && (cell.source?.ooxml === undefined || cell.source.ooxml.head === cellHead);
+  const tcPrSpan = base?.spans.find((span) => span.name === 'w:tcPr');
+  // A vertical-merge continuation has no IR content: its base content is kept as it is.
+  if (base && headKept && cell.props.vMerge === 'continue' && cell.blocks.length === 0) {
+    return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: true };
+  }
+  const contentContainer: Container = base ? { text: base.inner, spans: base.spans } : { text: '', spans: [] };
+  const content = spliceBlocks(scope, part, contentContainer, cell.blocks.map((block) => ({ block })), true);
+  if (base && headKept && content.kept && tcPrSpan) {
+    return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: true };
+  }
+  const tcPr = headKept && tcPrSpan && base ? spanXml(base.inner, tcPrSpan) : scope.writer.cellPropsXml(cell, grid, column);
+  return { xml: `<w:tc>${tcPr}${content.xml}</w:tc>`, kept: false, direct: content.direct, deep: content.deep, paragraph: true };
+}
+
+/** Splices a content control: its properties and its content. */
+function renderSdt(scope: SpliceScope, part: string, base: BaseElement | undefined, block: IRSdt): Rendered {
+  const headKept = base !== undefined && block.source?.ooxml?.head === sdtHeadSignature(block);
+  const sdtPrSpan = base?.spans.find((span) => span.name === 'w:sdtPr');
+  const contentSpan = base?.spans.find((span) => span.name === 'w:sdtContent');
+  const contentBase = base && contentSpan ? elementOf(base.inner, contentSpan) : undefined;
+  const contentContainer: Container = contentBase ? { text: contentBase.inner, spans: contentBase.spans } : { text: '', spans: [] };
+  const content = spliceBlocks(scope, part, contentContainer, block.blocks.map((item) => ({ block: item })), true);
+  if (base && headKept && content.kept && sdtPrSpan) {
+    return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: false };
+  }
+  const sdtPr = headKept && sdtPrSpan && base ? spanXml(base.inner, sdtPrSpan) : scope.writer.sdtPrXml(block);
+  return {
+    xml: `<w:sdt>${sdtPr}<w:sdtContent>${content.xml}</w:sdtContent></w:sdt>`,
+    kept: false,
+    direct: content.direct,
+    deep: content.deep,
+    paragraph: false,
+  };
+}
+
 /** `<w:p>` carrying a section break, for sections that end without a paragraph of their own. */
 function sectionBreakParagraph(sectPr: string): string {
   return `<w:p>${pPr(sectPr)}</w:p>`;
+}
+
+/** Serialised content of blocks, used to tell whether two sections hold the same header or footer. */
+function contentKey(blocks: IRBlock[]): string {
+  return stableStringify(blocks);
+}
+
+/** `<w:headerReference>` or `<w:footerReference>` element. */
+function referenceXml(kind: 'header' | 'footer', type: string, rid: string): string {
+  return `<w:${kind}Reference w:type="${type}" r:id="${rid}"/>`;
+}
+
+/** The first unused part name `word/header<N>.xml` or `word/footer<N>.xml`; marks it as used. */
+function freshPartName(kind: 'header' | 'footer', used: Set<string>): string {
+  for (let n = 1; ; n += 1) {
+    const path = `word/${kind}${n}.xml`;
+    if (!used.has(path)) {
+      used.add(path);
+      return path;
+    }
+  }
+}
+
+/**
+ * A header or footer part. With `origin` (the base part the blocks were read from) the part is spliced
+ * against its base bytes, so unchanged paragraphs keep them; without one, or when the base cannot be read,
+ * it is written fresh. `kept` is true when the base part is still exactly right.
+ */
+function spliceHeaderPart(
+  scope: SpliceScope,
+  tag: 'w:hdr' | 'w:ftr',
+  origin: string | undefined,
+  files: Record<string, Uint8Array>,
+  blocks: IRBlock[],
+): { xml: string; kept: boolean; relsXml?: string } {
+  const baseXml = origin !== undefined && files[origin] ? textOf(files[origin]) : undefined;
+  const relsBase = origin !== undefined && files[relsPathOf(origin)] ? textOf(files[relsPathOf(origin)]) : undefined;
+  let container: Container = { text: '', spans: [] };
+  let innerStart = -1;
+  let innerEnd = -1;
+  if (baseXml !== undefined) {
+    const open = new RegExp(`<${tag}\\b[^>]*>`).exec(baseXml);
+    const close = baseXml.lastIndexOf(`</${tag}>`);
+    if (open && close >= open.index + open[0].length) {
+      const spans = elementSpans(baseXml, open.index + open[0].length, close);
+      if (spans) {
+        innerStart = open.index + open[0].length;
+        innerEnd = close;
+        container = { text: baseXml, spans };
+      }
+    }
+  }
+  const rels = new Rels(maxRelationshipId(relsBase ?? '') + 1);
+  const rendered = scope.writer.withRelationships(rels, () =>
+    spliceBlocks(scope, origin ?? '', container, blocks.map((block) => ({ block })), true),
+  );
+  const inner = rels.inner();
+  const relsXml = inner ? mergeRelationships(relsBase, inner) : undefined;
+  if (baseXml !== undefined && innerStart >= 0) {
+    if (rendered.kept) return { xml: baseXml, kept: true };
+    const xml = baseXml.slice(0, innerStart) + rendered.xml + baseXml.slice(innerEnd);
+    return { xml: ensureNamespaces(xml, rendered.xml, tag), kept: false, relsXml };
+  }
+  return { xml: `${XML_DECL}<${tag} ${WORD_NS}>${rendered.xml}</${tag}>`, kept: false, relsXml };
 }
 
 /**
@@ -483,113 +918,113 @@ export async function spliceDocx(
     },
   });
 
-  // Top-level blocks that carry an origin in this package, grouped by the body element they came from.
-  const groups = new Map<number, IRBlock[]>();
-  for (const section of sections) {
-    for (const block of section.body) {
-      const origin = block.source?.ooxml;
-      if (origin?.part !== DOCUMENT_PART || origin.index === undefined || origin.packageHash !== packageHash) continue;
-      const list = groups.get(origin.index) ?? [];
-      list.push(block);
-      groups.set(origin.index, list);
-    }
+  // Base `w:sectPr` elements in document order: one per non-final section (in its last paragraph), then the body's.
+  const baseSectPrs: string[] = [];
+  for (const span of elementSpansOnly) {
+    const own = span.name === 'w:p' ? sectPrOfParagraph(baseDoc.slice(span.start, span.end)) : undefined;
+    if (own !== undefined) baseSectPrs.push(own);
   }
-  // Blocks that end a section (other than the last one) must be written with their section break.
-  const sectionEnds = new Set<number>();
-  sections.slice(0, -1).forEach((section) => {
-    const last = section.body[section.body.length - 1];
-    const index = last?.source?.ooxml?.index;
-    if (index !== undefined) sectionEnds.add(index);
-  });
+  if (finalSpan) baseSectPrs.push(baseDoc.slice(finalSpan.start, finalSpan.end));
+  const scope: SpliceScope = { writer, packageHash };
 
-  const summary: SpliceSummary = { kept: 0, regenerated: 0, inserted: 0, deleted: 0 };
-  const extraLosses: ExportLoss[] = [];
-  const pieces: string[] = [];
-  const decided = new Map<number, boolean>();
-  const claimed = new Set(groups.keys());
-  let flushed = -1;
-
-  // Emits unclaimed, kept elements (bookmarks and similar) that sit before body element `index`.
-  const flushBefore = (index: number): void => {
-    for (let i = flushed + 1; i < index && i < elementSpansOnly.length; i += 1) {
-      const span = elementSpansOnly[i];
-      if (!claimed.has(i) && KEEP_UNCLAIMED.has(span.name)) pieces.push(span.gap + baseDoc.slice(span.start, span.end));
-    }
-    flushed = Math.max(flushed, index - 1);
-  };
-
-  const keepable = (index: number, blocks: IRBlock[]): boolean => {
-    const span = elementSpansOnly[index];
-    if (!span || sectionEnds.has(index)) return false;
-    // A base paragraph with a section break is written again, so its break follows the IR section list.
-    if (baseDoc.slice(span.start, span.end).includes('<w:sectPr')) return false;
-    const claims = blocks[0].source?.ooxml?.claims ?? blocks.length;
-    if (blocks.length !== claims) return false;
-    return blocks.every((block) => blockUnchanged(block, block.source?.ooxml as IROoxmlOrigin));
-  };
-
-  const generate = (block: IRBlock, sectPr: string | undefined): { xml: string; consumed: boolean } => {
-    const origin = block.source?.ooxml;
-    if (origin) summary.regenerated += 1;
-    else summary.inserted += 1;
-    return writer.blockXml(block, sectPr);
-  };
-
-  sections.forEach((section, sectionIndex) => {
-    const isLast = sectionIndex === sections.length - 1;
-    const sectPr = isLast ? undefined : writer.sectionXml(section);
-    let consumed = false;
-    section.body.forEach((block, blockIndex) => {
-      const index = block.source?.ooxml?.index;
-      const sectionBreak = !isLast && blockIndex === section.body.length - 1 ? sectPr : undefined;
-      if (index !== undefined && groups.has(index) && block.source?.ooxml?.part === DOCUMENT_PART) {
-        flushBefore(index);
-        if (!decided.has(index)) {
-          const list = groups.get(index) ?? [];
-          const keep = keepable(index, list);
-          decided.set(index, keep);
-          if (keep) {
-            const span = elementSpansOnly[index];
-            pieces.push(span.gap + baseDoc.slice(span.start, span.end));
-            summary.kept += list.length;
+  // Header and footer parts. A section keeps the references of its base `w:sectPr`; a part it references is
+  // spliced paragraph by paragraph, and unchanged parts keep their bytes. A part the section does not own
+  // (a new header, or one it inherits and changed) is written as a new part.
+  const partEdits = new Map<string, string>();
+  const partRelsEdits = new Map<string, string>();
+  const newHeaderParts: Array<{ path: string; xml: string; relsXml?: string; kind: 'header' | 'footer' }> = [];
+  const spliced = new Set<string>();
+  const lastRef = new Map<string, { origin?: string; content: string }>();
+  const usedNames = new Set(Object.keys(files));
+  const sectPrOut: string[] = [];
+  let sectPrRegenerated = false;
+  sections.forEach((section, k) => {
+    const base = baseSectPrs[k];
+    const direct = base !== undefined ? referencesOf(base, baseRelTargets) : new Map<string, { rid: string; path: string }>();
+    const refs: string[] = [];
+    let added = 0;
+    for (const kind of ['header', 'footer'] as const) {
+      const set = kind === 'header' ? section.headers : section.footers;
+      const tag = kind === 'header' ? 'w:hdr' : 'w:ftr';
+      for (const type of ['default', 'first', 'even'] as const) {
+        const key = `${kind}:${type}`;
+        const blocks = set?.[type] ?? [];
+        const existing = direct.get(key);
+        if (existing && !spliced.has(existing.path)) {
+          spliced.add(existing.path);
+          const result = spliceHeaderPart(scope, tag, existing.path, files, blocks);
+          if (!result.kept) {
+            partEdits.set(existing.path, result.xml);
+            if (result.relsXml !== undefined) partRelsEdits.set(relsPathOf(existing.path), result.relsXml);
           }
+          refs.push(referenceXml(kind, type, existing.rid));
+          lastRef.set(key, { origin: existing.path, content: contentKey(blocks) });
+          continue;
         }
-        if (decided.get(index)) return;
+        const content = contentKey(blocks);
+        const last = lastRef.get(key);
+        // Inherits the part of an earlier section, which holds the same content.
+        if (!existing && last && last.content === content) continue;
+        if (!existing && !last && blocks.length === 0) continue;
+        const origin = existing ? existing.path : last?.origin;
+        const result = spliceHeaderPart(scope, tag, origin, files, blocks);
+        const path = freshPartName(kind, usedNames);
+        const rid = writer.documentRels.add(kind === 'header' ? REL_TYPES.header : REL_TYPES.footer, path.slice('word/'.length));
+        newHeaderParts.push({ path, kind, xml: result.xml, relsXml: result.relsXml });
+        refs.push(referenceXml(kind, type, rid));
+        added += 1;
+        lastRef.set(key, { origin, content });
       }
-      const result = generate(block, sectionBreak);
-      pieces.push(result.xml);
-      if (sectionBreak !== undefined) consumed = result.consumed;
-    });
-    if (sectPr !== undefined && !consumed) pieces.push(sectionBreakParagraph(sectPr));
+    }
+    // The base section properties are kept when the page setup is unchanged and no reference was added.
+    if (base !== undefined && added === 0 && baseSectionSummary(base) === sectionSummary(section)) {
+      sectPrOut.push(base);
+    } else {
+      sectPrRegenerated = true;
+      sectPrOut.push(writer.sectPrWithRefs(section, refs));
+    }
   });
-  flushBefore(Number.POSITIVE_INFINITY);
 
-  // Final section properties: the base `w:sectPr` when it still describes the last section.
-  const lastSection = sections[sections.length - 1];
+  // Body items in order: every block, and the section break on the last block of each non-final section.
+  const sectionBreaks = sectPrOut.slice(0, -1);
+  const items: SpliceItem[] = [];
+  sections.forEach((section, k) => {
+    const isLast = k === sections.length - 1;
+    if (section.body.length === 0) {
+      if (!isLast) items.push({ sectPr: sectionBreaks[k] });
+      return;
+    }
+    section.body.forEach((block, b) => {
+      items.push({ block, sectPr: !isLast && b === section.body.length - 1 ? sectionBreaks[k] : undefined });
+    });
+  });
+
+  const bodyRender = spliceBlocks(scope, DOCUMENT_PART, { text: baseDoc, spans: elementSpansOnly }, items, false);
+  const summary: SpliceSummary = {
+    kept: bodyRender.direct.kept,
+    regenerated: bodyRender.direct.regenerated,
+    inserted: bodyRender.direct.inserted,
+    deleted: bodyRender.direct.deleted,
+    nested: { ...bodyRender.deep },
+  };
+  const extraLosses: ExportLoss[] = [];
+  const pieces: string[] = [bodyRender.xml];
+
+  // Final section properties: the base element (with its gap) when it is kept, else the generated one.
+  const finalSectPr = sectPrOut[sectPrOut.length - 1];
   const baseFinal = finalSpan ? baseDoc.slice(finalSpan.start, finalSpan.end) : undefined;
-  const keepFinal =
-    baseFinal !== undefined &&
-    baseSectionSummary(baseFinal, baseRelTargets, files) === sectionSummary(lastSection);
-  if (keepFinal && finalSpan) {
+  if (finalSpan && baseFinal !== undefined && finalSectPr === baseFinal) {
     pieces.push(finalSpan.gap + baseFinal);
   } else {
-    pieces.push(writer.sectionXml(lastSection));
+    pieces.push(finalSectPr);
   }
-  if (!keepFinal || sections.length > 1) {
+  if (sectPrRegenerated) {
     extraLosses.push({
       code: 'splice-section-regenerated',
-      message: sections.length > 1
-        ? `The document has ${sections.length} sections; section properties were written again and base header and footer parts were left unreferenced`
-        : 'Section properties changed; they were written again and base header and footer parts were left unreferenced',
+      message: 'Section properties changed for at least one section; they were written again. Header and footer parts that a section still references were spliced in place.',
       severity: 'info',
     });
   }
-
-  // Base body elements nobody claims any more are deleted.
-  elementSpansOnly.forEach((span, index) => {
-    if (claimed.has(index) || KEEP_UNCLAIMED.has(span.name)) return;
-    summary.deleted += 1;
-  });
 
   const body = pieces.join('') + baseDoc.slice(trailingStart, innerEnd);
   let newDoc = baseDoc.slice(0, innerStart) + body + baseDoc.slice(innerEnd);
@@ -599,7 +1034,7 @@ export async function spliceDocx(
   const generatedStyles = stylesXml(ir.styles, fonts);
   let stylesOut: string | undefined;
   const referenced = new Set<string>();
-  for (const text of [body, ...writer.parts.map((part) => part.xml)]) {
+  for (const text of [body, ...writer.parts.map((part) => part.xml), ...newHeaderParts.map((part) => part.xml), ...partEdits.values()]) {
     for (const match of text.matchAll(/<w:(?:pStyle|rStyle|tblStyle)\s+w:val="([^"]+)"/g)) referenced.add(match[1]);
   }
   if (files[STYLES_PART]) {
@@ -617,7 +1052,7 @@ export async function spliceDocx(
   // Parts that do not exist in the base package yet.
   const newParts: Record<string, Uint8Array> = {};
   let createdStyles = false;
-  if (!files[STYLES_PART]) {
+  if (!files[STYLES_PART] && referenced.size > 0) {
     newParts[STYLES_PART] = strToU8(generatedStyles);
     createdStyles = true;
     writer.documentRels.add(REL_TYPES.styles, 'styles.xml');
@@ -640,6 +1075,9 @@ export async function spliceDocx(
   for (const part of writer.parts) {
     contentOverrides.push([part.path, part.kind === 'header' ? CONTENT_TYPES.header : CONTENT_TYPES.footer]);
   }
+  for (const part of newHeaderParts) {
+    contentOverrides.push([part.path, part.kind === 'header' ? CONTENT_TYPES.header : CONTENT_TYPES.footer]);
+  }
   const passthrough: PassthroughPartOutput[] = writer.passthroughOutput();
   for (const part of passthrough) contentOverrides.push([part.path, part.contentType]);
   for (const media of writer.mediaParts) {
@@ -658,6 +1096,9 @@ export async function spliceDocx(
     numberingOut !== undefined ||
     Object.keys(newParts).length > 0 ||
     writer.parts.length > 0 ||
+    partEdits.size > 0 ||
+    partRelsEdits.size > 0 ||
+    newHeaderParts.length > 0 ||
     writer.mediaParts.length > 0 ||
     passthrough.length > 0 ||
     (contentOut !== undefined && contentOut !== contentTypesXml);
@@ -671,6 +1112,12 @@ export async function spliceDocx(
   if (contentOut !== undefined) entries['[Content_Types].xml'] = strToU8(contentOut);
   if (stylesOut !== undefined) entries[STYLES_PART] = strToU8(stylesOut);
   if (numberingOut !== undefined) entries[NUMBERING_PART] = strToU8(numberingOut);
+  for (const [path, xml] of partEdits) entries[path] = strToU8(xml);
+  for (const [path, xml] of partRelsEdits) entries[path] = strToU8(xml);
+  for (const part of newHeaderParts) {
+    entries[part.path] = strToU8(part.xml);
+    if (part.relsXml !== undefined) entries[relsPathOf(part.path)] = strToU8(part.relsXml);
+  }
   Object.assign(entries, newParts);
   for (const part of writer.parts) {
     entries[part.path] = strToU8(part.xml);

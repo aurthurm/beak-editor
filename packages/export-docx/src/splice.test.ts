@@ -131,10 +131,11 @@ describe('paragraphUnchanged', () => {
     expect(paragraphUnchanged(linked, origin)).toBe(false);
   });
 
-  it('treats a missing font or highlight as not an edit', () => {
-    const origin = originFor('Hi', { bold: true, font: 'Arial' } as RunProps);
-    expect(runPropsChanged(origin.runs![0], { bold: true } as RunProps)).toBe(false);
-    expect(paragraphUnchanged(paragraph('Hi', { bold: true } as RunProps, origin), origin)).toBe(true);
+  it('treats a cleared font or highlight as an edit, and an unchanged one as no edit', () => {
+    const origin = originFor('Hi', { bold: true, font: 'Arial', highlight: 'yellow' } as RunProps);
+    expect(runPropsChanged(origin.runs![0], { bold: true, font: 'Arial', highlight: 'yellow' } as RunProps)).toBe(false);
+    expect(runPropsChanged(origin.runs![0], { bold: true } as RunProps)).toBe(true);
+    expect(paragraphUnchanged(paragraph('Hi', { bold: true } as RunProps, origin), origin)).toBe(false);
   });
 });
 
@@ -187,12 +188,19 @@ describe('section summaries', () => {
     '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
 
   it('reads the base section into the same summary as the IR section', () => {
-    expect(baseSectionSummary(sectPr, new Map(), {})).toBe(sectionSummary(section));
+    expect(baseSectionSummary(sectPr)).toBe(sectionSummary(section));
   });
 
   it('differs when the page size changes', () => {
     const landscape: IRSection = { ...section, pageSetup: { ...section.pageSetup, orientation: 'landscape' } };
-    expect(sectionSummary(landscape)).not.toBe(baseSectionSummary(sectPr, new Map(), {}));
+    expect(sectionSummary(landscape)).not.toBe(baseSectionSummary(sectPr));
   });
 
+  it('ignores header and footer content, which is spliced part by part', () => {
+    const withHeader: IRSection = {
+      ...section,
+      headers: { default: [{ type: 'paragraph', props: {}, runs: [{ type: 'run', text: 'Header', props: {} }] }] },
+    };
+    expect(sectionSummary(withHeader)).toBe(sectionSummary(section));
+  });
 });

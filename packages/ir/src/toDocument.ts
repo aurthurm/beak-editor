@@ -12,6 +12,7 @@ import { cloneValue, createId } from '@amusendame/beakblock-schema';
 import type { BeakDocument, DocumentSection, HeaderFooterSet, ParaProps, RunProps } from '@amusendame/beakblock-schema';
 
 import type { BlockRegistryLike } from './fromDocument';
+import { highlightColorOf } from './highlight';
 import { OOXML_PROP } from './types';
 import type {
   IRBlock,
@@ -73,6 +74,13 @@ export function runPropsToStyles(props: RunProps, revision?: IRRevision): TextSt
   if (props.color !== undefined) styles.textColor = props.color;
   if (props.shading !== undefined) styles.backgroundColor = props.shading;
   if (props.sizePt !== undefined) styles.fontSize = props.sizePt;
+  if (props.font) styles.fontFamily = props.font;
+  if (props.highlight !== undefined) {
+    const color = highlightColorOf(props.highlight);
+    if (color) styles.highlight = color;
+  }
+  if (props.vertAlign === 'superscript') styles.superscript = true;
+  if (props.vertAlign === 'subscript') styles.subscript = true;
   if (revision) {
     const mark: Record<string, unknown> = { kind: revision.kind, revisionId: revision.id, at: revision.at };
     if (revision.author !== undefined) mark.authorName = revision.author;
@@ -290,10 +298,12 @@ function reverseRow(row: IRTableRow, rowIndex: number, slots: ReadonlySet<string
     col += span;
   }
   const source = row.source;
+  const rowProps: Record<string, unknown> = cloneValue(source?.props ?? {});
+  if (source?.ooxml) rowProps[OOXML_PROP] = cloneValue(source.ooxml);
   return {
     id: source?.blockId || row.props.id || createId('blk'),
     type: source?.blockType ?? 'tableRow',
-    props: cloneValue(source?.props ?? {}),
+    props: rowProps,
     children,
   };
 }
@@ -305,6 +315,7 @@ function reverseCell(cell: IRTableCell, rowIndex: number, col: number, slots: Re
   }
   const source = cell.source;
   const props: Record<string, unknown> = cloneValue(source?.props ?? {});
+  if (source?.ooxml) props[OOXML_PROP] = cloneValue(source.ooxml);
   props.colspan = cell.props.gridSpan;
   props.rowspan = rowspan;
   return {

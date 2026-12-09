@@ -9,7 +9,6 @@
 
 import type { IRDocument, IRInline, IRParagraph, IRRun, IRSection } from '@amusendame/beakblock-ir';
 
-import { lineHeightFor } from './measure';
 import type { LayoutLine, Measurer, MeasureSpacing } from './types';
 
 type ParaProps = IRParagraph['props'];
@@ -286,7 +285,7 @@ export function measureParagraph(
   const flush = () => {
     const size = maxSize || resolved.base.sizePt;
     lines.push({ text, widthPt: width });
-    heights.push(Math.max(lineHeightFor(size, resolved.spacing, font), maxImage));
+    heights.push(Math.max(measurer.lineHeightPt(size, resolved.spacing, font), maxImage));
     text = '';
     width = 0;
     pendingText = '';

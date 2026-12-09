@@ -21,6 +21,7 @@ import type {
 } from '@amusendame/beakblock-schema';
 
 import { fieldInstruction } from './fieldInstr';
+import { nearestHighlightName } from './highlight';
 import type {
   IRBlock,
   IRCustomInline,
@@ -216,6 +217,13 @@ export function stylesToRunProps(styles: Record<string, unknown>): RunProps {
   if (styles.textColor !== undefined) props.color = String(styles.textColor);
   if (styles.backgroundColor !== undefined) props.shading = String(styles.backgroundColor);
   if (typeof styles.fontSize === 'number') props.sizePt = styles.fontSize;
+  if (typeof styles.fontFamily === 'string' && styles.fontFamily) props.font = styles.fontFamily;
+  if (typeof styles.highlight === 'string') {
+    const name = nearestHighlightName(styles.highlight);
+    if (name) props.highlight = name;
+  }
+  if (styles.superscript === true) props.vertAlign = 'superscript';
+  else if (styles.subscript === true) props.vertAlign = 'subscript';
   return props;
 }
 
@@ -652,10 +660,11 @@ function convertCell(cell: Block, span: number, rowspan: number, colwidth: numbe
     cellProps.widthTwips = Math.round(colwidth.reduce((sum, px) => sum + px, 0) * 15);
   }
   if (cell.id) cellProps.id = cell.id;
+  const cellSplit = splitOoxml(props);
   return {
     props: cellProps,
     blocks: convertBlocks(cell.children, ctx),
-    source: { blockType: cell.type, blockId: cell.id, props: cloneValue(props) },
+    source: { blockType: cell.type, blockId: cell.id, props: cloneValue(cellSplit.props), ...(cellSplit.ooxml ? { ooxml: cellSplit.ooxml } : {}) },
   };
 }
 
@@ -720,10 +729,11 @@ export function convertTable(table: Block, ctx: ConvertContext): IRTable {
     }
 
     columnCount = Math.max(columnCount, col);
+    const rowSplit = splitOoxml((row.props ?? {}) as Record<string, unknown>);
     rows.push({
       props: rowProps(row),
       cells,
-      source: { blockType: row.type, blockId: row.id, props: cloneValue(row.props ?? {}) },
+      source: { blockType: row.type, blockId: row.id, props: cloneValue(rowSplit.props), ...(rowSplit.ooxml ? { ooxml: rowSplit.ooxml } : {}) },
     });
   }
 

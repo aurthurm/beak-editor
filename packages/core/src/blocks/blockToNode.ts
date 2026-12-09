@@ -307,6 +307,18 @@ export function stylesToMarks(schema: Schema, styles: TextStyles): readonly Mark
   if (styles.fontSize && schema.marks.fontSize) {
     marks.push(schema.marks.fontSize.create({ size: styles.fontSize }));
   }
+  if (styles.fontFamily && schema.marks.fontFamily) {
+    marks.push(schema.marks.fontFamily.create({ family: styles.fontFamily }));
+  }
+  if (styles.highlight && schema.marks.highlight) {
+    marks.push(schema.marks.highlight.create({ color: styles.highlight }));
+  }
+  if (styles.superscript && schema.marks.superscript) {
+    marks.push(schema.marks.superscript.create());
+  }
+  if (styles.subscript && schema.marks.subscript) {
+    marks.push(schema.marks.subscript.create());
+  }
   if (styles.revision) {
     const revision = styles.revision;
     const markName = revision.kind === 'insert' ? 'insertion' : 'deletion';

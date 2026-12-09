@@ -23,6 +23,14 @@ export interface TextStyles {
   textColor?: string;
   backgroundColor?: string;
   fontSize?: number;
+  /** Font family name, e.g. `Calibri` (maps to `w:rFonts`). */
+  fontFamily?: string;
+  /** Highlight colour as hex, e.g. `#FFFF00` (maps to `w:highlight`). */
+  highlight?: string;
+  /** Superscript position (maps to `w:vertAlign`). Mutually exclusive with `subscript`. */
+  superscript?: boolean;
+  /** Subscript position (maps to `w:vertAlign`). Mutually exclusive with `superscript`. */
+  subscript?: boolean;
   /** Durable track-change record (insertion or deletion). */
   revision?: RevisionStyle;
 }

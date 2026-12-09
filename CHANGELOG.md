@@ -23,6 +23,27 @@ BeakBlock 2.0 is in alpha. Existing `Block[]` content and 0.1.x APIs keep workin
 - **Fidelity evidence** — `tools/ooxml-validate` validates DOCX parts against the ISO/IEC 29500 Transitional schemas with `xmllint` (with a `--base` mode); the corpus is validated in CI. A Word truths ledger (`tests/conformance/truths/`) with a coverage check. See [`docs/2.0/fidelity-evidence.md`](docs/2.0/fidelity-evidence.md).
 - Core: the `ooxml` block prop is kept in `unknownProps` without a load diagnostic (`OPAQUE_BLOCK_PROPS`).
 
+#### Pagination with real fonts and rendered lines
+
+- **`loadFontMeasurer`** (layout) loads font files by URL or bytes and falls back to the heuristic per family. Layout, print and the pagination plugin accept a `measurer`, and paragraph line heights now go through it.
+- **`measure: 'block' | 'model' | 'dom'`** on `createPaginationPlugin`. `dom` cuts paragraphs at their rendered line boxes (`createDomLineMeasurer`). A break at the start of a nested block (list item, table) is placed before it (`outsideStartedBlocks`), and a break between table rows is drawn as a full-width row.
+- The page boundary widget has default styles (`PAGINATION_CSS`), injected once unless `injectStyles: false`. Before, it had none and showed as plain text.
+- The Next.js Office SOP demo uses the fonts (served from `packages/layout/fonts` by `app/api/fonts`) and DOM line pagination, with a switch between the three modes.
+
+#### Splice export: nested content, headers and footers, every section
+
+- Inside a changed table only the changed rows, cells, cell paragraphs and content controls are written again. Header and footer parts are spliced paragraph by paragraph. Every section is spliced, and each `w:sectPr` is kept unless its page setup or header and footer references changed.
+- Fixes the Next.js demo's "Save into original .docx", which rewrote 9 unedited blocks of the two-section sample. It now keeps all 31 and rewrites only edited blocks (`tests/conformance/src/demoSplice.test.ts`).
+
+#### Text formatting: font family, font size, highlight, superscript and subscript
+
+- **Editable end to end** — the `fontFamily`, `fontSize`, `highlight`, `superscript` and `subscript` marks (core), mapped to `TextStyles.fontFamily`, `fontSize`, `highlight` (hex), `superscript` and `subscript`. In DOCX they map to `w:rFonts` (`w:ascii`), `w:sz`, `w:highlight` and `w:vertAlign`. Superscript and subscript are mutually exclusive.
+- **Commands** — `format.fontFamily` (args `{ family }`), `format.clearFontFamily`, `format.fontSize` (args `{ size }` in points), `format.clearFontSize`, `format.textHighlight` (args `{ color? }`, default yellow), `format.clearTextHighlight`, `format.superscript` (`Mod-.`), `format.subscript` (`Mod-,`) and `format.clearVerticalAlign`. Superscript and subscript are also on the Home ribbon. `format.highlight` is unchanged and still sets background shading (`w:shd`).
+- **Editor methods** — `setFontFamily`, `removeFontFamily`, `setFontSize`, `removeFontSize`, `setTextHighlight`, `removeTextHighlight`, `toggleSuperscript`, `toggleSubscript`, `removeVerticalAlign`.
+- **DOCX export** — a highlight is written as the nearest named Word colour (`ST_HighlightColor`). A cleared font, highlight or vertical position is removed from the run's original markup, and unchanged properties keep their original markup.
+- The IR `RunProps.highlight` holds the named Word colour. The editor stores hex. The mapping is in `@amusendame/beakblock-ir` (`HIGHLIGHT_HEX`, `nearestHighlightName`, `highlightColorOf`).
+- **Upgrade note** — documents saved before this change that were imported from DOCX with a font, highlight or vertical position have no value for these in their block styles. Re-exporting such a document removes those values from the output. Re-import the original `.docx` before exporting. See [`docs/2.0/status.md`](docs/2.0/status.md).
+
 #### Core (`@amusendame/beakblock-core`)
 
 - **Editor modes** — `EditorConfig.mode` (`'block'` default, `'office'`, `'controlled'`), `getMode()`, `setMode()` with a `modeChange` event, and `data-beakblock-mode` on the root element. `wordBehaviour` (default on outside block mode).
