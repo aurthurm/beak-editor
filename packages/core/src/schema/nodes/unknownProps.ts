@@ -15,6 +15,13 @@ import type { NodeSpec } from 'prosemirror-model';
 export const UNKNOWN_PROPS_ATTR = 'unknownProps';
 
 /**
+ * Undeclared prop names that are kept in `unknownProps` without a load diagnostic. They are opaque
+ * data owned by another package (for example `ooxml`, the DOCX origin of a paragraph): the editor
+ * never reads them, so reporting them as unknown would be noise.
+ */
+export const OPAQUE_BLOCK_PROPS: ReadonlySet<string> = new Set(['ooxml']);
+
+/**
  * Returns the node spec with the `unknownProps` attribute added. Text nodes cannot carry attributes,
  * so they are returned unchanged, as are specs that already declare the attribute.
  */

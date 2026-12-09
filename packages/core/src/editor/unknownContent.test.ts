@@ -74,6 +74,20 @@ describe('editor: unknown content', () => {
     ]);
   });
 
+  it('keeps the opaque ooxml prop without reporting it as unknown', () => {
+    const ooxml = { part: 'word/document.xml', index: 3, pPr: '<w:pPr><w:keepNext/></w:pPr>', runs: [] };
+    const block = { id: 'p-ox', type: 'paragraph', props: { textAlign: 'left', ooxml }, content: [text('kept')] } as unknown as Block;
+    editor.setDocument([block]);
+    expect(editor.getDocument()).toEqual([block]);
+    expect(editor.getLoadDiagnostics()).toEqual([]);
+  });
+
+  it('still reports other unknown props next to the opaque ooxml prop', () => {
+    const block = { id: 'p-ox2', type: 'paragraph', props: { ooxml: { part: 'word/document.xml' }, mystery: 1 }, content: [text('x')] } as unknown as Block;
+    editor.setDocument([block]);
+    expect(editor.getLoadDiagnostics().map((issue) => issue.code)).toEqual(['unknown-block-prop']);
+  });
+
   it('returns no diagnostics for a document with only known content', () => {
     editor.setDocument([{ id: 'p-9', type: 'paragraph', props: { textAlign: 'left' }, content: [text('plain')] }]);
     expect(editor.getLoadDiagnostics()).toEqual([]);

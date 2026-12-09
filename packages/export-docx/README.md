@@ -92,6 +92,7 @@ Each loss is returned in `report.losses` with a `code` and, where known, the `bl
 | `field-target-missing` | `REF` target has no paragraph with that id | Field written; Word shows an error after an update |
 | `unknown-numbering` | Paragraph uses an undefined numbering instance | Paragraph written without numbering |
 | `empty-table` | Table has no rows | Table omitted |
+| `run-property-dropped` | Run straddles imported runs with different raw `w:rPr` | Formatting generated from the IR; unmodelled `w:rPr` children of those runs are not written |
 
 Other gaps:
 

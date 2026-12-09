@@ -167,6 +167,8 @@ checks the fixed behaviour. The `it.fails` markers are gone.
 
 None pinned at present.
 
+- DOCX source fidelity covers top-level paragraphs, tables, content controls and passthrough blocks. Nested blocks are regenerated when their container changes, header and footer edits are detected by text only, and in multi-section documents splice export regenerates every section except the last. Font, highlight and vertical alignment cannot be edited in the editor, so their original values are kept. Nothing has been checked in Microsoft Word itself yet.
+
 Each defect found by the conformance suite gets a test marked `it.fails` whose title names the defect. The suite stays
 green while the defect exists and turns red when it is fixed. When you fix one, remove the `it.fails` marker and the
 entry in `KNOWN_BUGS` or `KNOWN_EDITOR_BUGS`, and move the defect to the table above in the same change. The file names

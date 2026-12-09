@@ -6,7 +6,9 @@
   "description": "Cross-package conformance, security, fidelity and performance suites for BeakBlock 2.0",
   "scripts": {
     "test": "vitest run",
-    "fidelity": "node scripts/fidelity.mjs"
+    "fidelity": "node scripts/fidelity.mjs",
+    "truths": "vitest run src/truths.test.ts && node scripts/truths-coverage.mjs --check",
+    "validate-docx": "node ../../tools/ooxml-validate/validate-docx.mjs"
   },
   "dependencies": {
     "@amusendame/beakblock-core": "workspace:*",

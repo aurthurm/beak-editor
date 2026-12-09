@@ -25,6 +25,10 @@ export interface SharedState {
   partBlocks: Map<string, IRBlock[]>;
   styles: StyleSheet;
   numbering: NumberingDefinitions;
+  /** Property children the editor does not model, by element name, reported once per document. */
+  unmodelled: { run: Set<string>; paragraph: Set<string> };
+  /** SHA-256 of the input package, recorded in every origin (`IROoxmlOrigin.packageHash`). */
+  packageHash: string;
   /** Returns a fresh id with the given prefix. */
   nextId(prefix: string): string;
 }

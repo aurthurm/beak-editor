@@ -37,7 +37,15 @@ const candidates = detectHeadings(ir).filter((c) => c.confidence >= 0.8);
     In Node without a DOM, pass one in.
   - `options.keepPassthrough` — default `true`. When `false`, passthrough blocks are removed from the IR.
     Their losses are still reported.
-  - Throws only when the input is not a zip archive, has no `word/document.xml`, or the document part is not well-formed XML.
+  - `options.zipLimits` — `Partial<ZipLimits>` (`maxEntries`, `maxEntryBytes`, `maxTotalBytes`, `maxCompressionRatio`).
+    Defaults to `DEFAULT_ZIP_LIMITS` (10,000 entries, 256 MiB per entry, 512 MiB total, ratio 200 for entries over 1 MiB).
+    Declared sizes are checked before inflation, and inflated bytes are capped during it, so a zip bomb is refused
+    without expanding in memory.
+  - Throws `ZipLimitError` (`code`: `zip-too-many-entries`, `zip-entry-too-large`, `zip-total-too-large`,
+    `zip-ratio-exceeded`, `zip-malformed`, `zip-encrypted`, `zip-path-unsafe`) when a limit is breached, the archive is
+    encrypted or malformed, or an entry name escapes the package root. Also throws when the document part is missing
+    or is not well-formed XML.
+- `assertZipWithinLimits(bytes, limits?)` checks a zip's declared sizes without inflating it. `ZipLimitError` is the error type.
 - `importDocxToDocument(bytes, options?)` → `{ document, ir, losses }`, where `document` is `irToDocument(ir)`.
 - `LossReport` — `{ code: LossCode; severity: 'info' | 'warning' | 'error'; message: string; location?: string }`.
   `location` is the part and position, e.g. `word/document.xml#p:12`.
@@ -90,6 +98,8 @@ These structures become `IRPassthrough` blocks, with the original element serial
 | `field-spans-paragraphs` | info | Field continues into another paragraph; kept as text |
 | `numbering-missing` | info | Paragraph uses a numbering instance that is not defined |
 | `numfmt-approximated` | info | Unsupported number format approximated as `decimal` |
+| `run-property-unmodelled` | info | Run properties the editor does not model (or models only partly, such as `w:u w:val="double"`) are kept in `source.ooxml` and written back on DOCX export. One loss per document, listing the element names |
+| `paragraph-property-unmodelled` | info | Paragraph properties the editor does not model (such as `w:rPr` on the paragraph mark or `w:pPrChange`) are kept in `source.ooxml`. One loss per document, listing the element names |
 | `part-parse-error` | error | A header, footer, styles or numbering part is not well-formed XML and was skipped |
 
 `LOSS_CODES` exports the default severity and a description for each code.

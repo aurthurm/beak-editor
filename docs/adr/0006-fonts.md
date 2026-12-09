@@ -25,27 +25,53 @@ Option 2 is the target. The current state:
   Caladea to Cambria, Liberation Sans to Arial, Liberation Serif to Times New Roman, Liberation Mono to
   Courier New). Set `fontMap: {}` to keep the bundled names.
 - Print HTML declares `@font-face` hints for the three families.
-- The heuristic measurer uses approximate advance tables scaled from Arial and Times (Carlito about 0.9 of
-  Arial, Caladea about 1.05 of Times). They are approximations, not the font programs' metrics.
-- **Font files are not bundled** in this repository. The metric parity test (browser against renderer) has
-  not been run.
+- The heuristic measurer (`createHeuristicMeasurer`) uses approximate advance tables scaled from Arial and
+  Times (Carlito about 0.9 of Arial, Caladea about 1.05 of Times). It is the fallback for unknown families.
+- `createFontMeasurer` (`packages/layout/src/fontMeasurer.ts`) measures with the real font programs. Advances
+  are summed per code point from `hmtx`, through the `cmap` lookup (formats 4 and 12). Line height is single
+  spacing from `usWinAscent + usWinDescent`, which is how Word on Windows measures single lines, then the
+  paragraph's line rule. The reader is `packages/layout/src/fontProgram.ts`: dependency-free, bounds-checked,
+  and it throws `FontFormatError` on malformed input. Kerning is not applied.
+- Office names resolve through `DEFAULT_ALIASES` (Calibri to Carlito, Cambria to Caladea, Arial and Helvetica
+  to Liberation Sans, Times New Roman to Liberation Serif, Courier New to Liberation Mono).
+- `packages/layout/scripts/fetch-fonts.mjs` (`pnpm --filter @amusendame/beakblock-layout fetch-fonts`) downloads
+  the 12 Liberation files, Carlito and Caladea (Regular, Bold, Italic, Bold Italic) and their licence texts into
+  `packages/layout/fonts/`. Upstream URLs are pinned to commits (Google Fonts and Caladea) or to the Liberation
+  2.1.5 release tarball. Each file is checked against a pinned SHA-256. The script writes `fonts/LICENSES.md`.
+- **Font files are not committed.** `fonts/.gitignore` ignores `*.ttf`. Unit tests use synthetic fonts and do
+  not need the network. One test reads the fetched files and is skipped when they are absent.
+- **Finding, not yet acted on:** the file metrics differ from the heuristic's line factors. Carlito reads 1.22 em,
+  matching the heuristic. Caladea reads 1.30 em, against the heuristic's 1.17. Liberation Sans reads 1.117 and
+  Liberation Serif 1.107, against 1.15 in the heuristic. Caladea's larger value means Cambria lines measured with
+  the bundled file will be taller than the heuristic gives.
+- `DEFAULT_LINE_FACTORS` is empty. No Word measurement is in the repository, so no factor is set.
+- The metric parity test (browser against the server renderer) has not been run.
 
 ## Consequences
 
 - Office users see Calibri and Cambria in Word. LibreOffice users see Carlito and Caladea, which have the same
   metrics, so page counts should match. The fidelity report uses LibreOffice, so it tests this assumption.
-- Until the font files are bundled and the heuristic uses real metrics, the layout is an approximation and
-  line breaks can differ on some text.
+- Until the font files are used in the editor and the line factors are calibrated against Word, line breaks
+  and line heights can differ from Office, most visibly for Cambria (Caladea), where the file's line height
+  is larger than the heuristic's.
 
 ## Follow-ups
 
-- Bundle the font files and their licences in the editor distribution (Carlito and Caladea are under the
-  SIL Open Font License; Liberation fonts are under their own open licence, confirm before shipping).
-- Replace the heuristic advance tables with metrics read from the bundled font files.
-- Run the font metric parity test (browser against the server renderer) and record the result here.
+- **Calibrate Word line factors.** Set `lineFactors` (and eventually `DEFAULT_LINE_FACTORS`) only from measured
+  Word output: a document with one paragraph per family and size (for example 10, 11 and 12pt, single spacing),
+  saved to PDF from Word on Windows, with the baseline pitch read from the PDF. Record the factor, the Word
+  version and the file hash next to the value. Caladea (1.30 em in the file) is the first suspect. Do not set a
+  factor from a file value alone.
+- **Decide whether to commit the font binaries.** The 20 `.ttf` files (12 Liberation, 8 Carlito and Caladea)
+  total about 7.2 MB, plus three licence texts. The OFL allows redistribution with the licence text. Committing them
+  removes the fetch step; keeping them out keeps the repository small. Until decided, `fonts/*.ttf` is ignored.
+- **Run the font metric parity test** (browser canvas against the server renderer) and record the result here.
+  The canvas measurement and `createFontMeasurer` should agree within a small tolerance for the same font files.
+- Apply pair kerning if Word's kerning setting is carried in the IR.
 
 ## References
 
 - `packages/schema/src/styles.ts` (`FONTS`, `FONT_FALLBACKS`)
 - `packages/export-docx/README.md` (`DEFAULT_FONT_MAP`)
 - `packages/layout/README.md` (Measurers)
+- `packages/layout/src/fontMeasurer.ts`, `packages/layout/src/fontProgram.ts`, `packages/layout/scripts/fetch-fonts.mjs`

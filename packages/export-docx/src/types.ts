@@ -43,6 +43,13 @@ export type BorderSpec = NonNullable<NonNullable<TableStyle['borders']>[keyof No
  * - `empty-table`: a table had no rows and was omitted.
  * - `inline-degraded`: a custom inline node was written as its plain-text fallback (info level).
  * - `unknown-block`: an unregistered block type was written as its text only; its props were not exported (info level).
+ * - `passthrough-dangling-reference`: a passthrough fragment uses a relationship id that has no definition (or no part) in the
+ *   block, so the reference was written as it was and points nowhere. Reported as a warning.
+ * - `splice-style-missing`: splice export referenced a style that is neither in the base package nor in the IR (info level).
+ * - `splice-section-regenerated`: splice export wrote the section properties again (several sections, or changed page setup,
+ *   titles or header and footer text); the base header and footer parts stay in the package (info level).
+ * - `run-property-dropped`: a run covers imported text with different original `w:rPr` elements (it straddles them), so its
+ *   formatting was generated from the IR and the unmodelled children of those `w:rPr` elements were not written. Reported as a warning.
  */
 export type ExportLossCode =
   | 'image-remote'
@@ -54,6 +61,10 @@ export type ExportLossCode =
   | 'inline-degraded'
   | 'unknown-numbering'
   | 'unknown-block'
+  | 'passthrough-dangling-reference'
+  | 'run-property-dropped'
+  | 'splice-style-missing'
+  | 'splice-section-regenerated'
   | 'empty-table';
 
 /** One thing the export could not represent exactly. */

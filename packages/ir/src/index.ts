@@ -33,8 +33,13 @@ export type {
   IRIssue,
   IRLink,
   IRListMembership,
+  IROoxmlOrigin,
+  IROoxmlRunOrigin,
   IRParagraph,
+  IRPackagePart,
+  IRPackageRel,
   IRPassthrough,
+  IRPassthroughRel,
   IRRevision,
   IRRun,
   IRSdt,
@@ -45,7 +50,7 @@ export type {
   IRTableLook,
   IRTableRow,
 } from './types';
-export { IR_VERSION, MAX_NUMBERING_LEVEL } from './types';
+export { IR_VERSION, MAX_NUMBERING_LEVEL, OOXML_PROP } from './types';
 export type { IRWarning } from './types';
 
 export { fieldInstruction } from './fieldInstr';
@@ -55,5 +60,13 @@ export type { BlockRegistryEntryLike, BlockRegistryLike, DocumentToIROptions } f
 
 export { irToDocument, runsToInline, runPropsToStyles, reverseBlocks } from './toDocument';
 export type { IRToDocumentOptions } from './toDocument';
+
+export {
+  blockSignature,
+  hashPackage,
+  imageSignature,
+  paragraphStructureSignature,
+  stableStringify,
+} from './signature';
 
 export { validateIR } from './validate';

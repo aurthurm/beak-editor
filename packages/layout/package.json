@@ -20,6 +20,7 @@
     "build": "vite build",
     "dev": "vite build --watch",
     "lint": "eslint src",
+    "fetch-fonts": "node scripts/fetch-fonts.mjs",
     "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist"
   },

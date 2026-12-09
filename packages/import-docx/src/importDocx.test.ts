@@ -386,9 +386,10 @@ describe('importDocx: passthrough and losses', () => {
         <dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rIdDm"/>
       </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 
+  // The fixture names r:dm="rIdDm" with no relationship, so the missing part is reported too.
   it('preserves SmartArt as a passthrough block with a loss report', async () => {
     const { ir, losses } = await importDocx(makeDocx(pkg(`${smartArt}<w:p><w:r><w:t>After</w:t></w:r></w:p>`)));
-    expect(losses.map((l) => l.code)).toEqual(['smartart-passthrough']);
+    expect(losses.map((l) => l.code)).toEqual(['smartart-passthrough', 'passthrough-part-missing']);
     const pt = ir.sections[0].body[0];
     expect(pt.type).toBe('passthrough');
     if (pt.type !== 'passthrough') throw new Error('expected passthrough');
@@ -433,7 +434,7 @@ describe('importDocx: passthrough and losses', () => {
   it('drops passthrough blocks when keepPassthrough is false but still reports losses', async () => {
     const { ir, losses } = await importDocx(makeDocx(pkg(smartArt)), { keepPassthrough: false });
     expect(ir.sections[0].body.some((b) => b.type === 'passthrough')).toBe(false);
-    expect(losses.map((l) => l.code)).toEqual(['smartart-passthrough']);
+    expect(losses.map((l) => l.code)).toEqual(['smartart-passthrough', 'passthrough-part-missing']);
   });
 });
 

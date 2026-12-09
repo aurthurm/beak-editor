@@ -48,7 +48,7 @@ export { checkListNode, checkListItemNode } from './checkList';
 // Unregistered blocks
 export { unknownBlockNode } from './unknownBlock';
 export { unknownInlineNode } from './unknownInline';
-export { UNKNOWN_PROPS_ATTR, withUnknownPropsAttr } from './unknownProps';
+export { OPAQUE_BLOCK_PROPS, UNKNOWN_PROPS_ATTR, withUnknownPropsAttr } from './unknownProps';
 
 // Table of contents
 export { tableOfContentsNode } from './tableOfContents';

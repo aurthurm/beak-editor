@@ -28,7 +28,7 @@ export interface ExportDocxResult {
 const DEFAULT_CREATED = '1970-01-01T00:00:00Z';
 
 /** Zip entry options: fixed timestamp (the earliest DOS time) so archives are byte-identical. */
-const ZIP_OPTIONS: ZipOptions = { level: 6, mtime: new Date(1980, 0, 1, 0, 0, 0) };
+export const ZIP_OPTIONS: ZipOptions = { level: 6, mtime: new Date(1980, 0, 1, 0, 0, 0) };
 
 function assemble(ir: IRDocument, output: WriterOutput, created: string): Uint8Array {
   const overrides: Array<[string, string]> = [
@@ -44,6 +44,7 @@ function assemble(ir: IRDocument, output: WriterOutput, created: string): Uint8A
       `/${part.path}`,
       part.kind === 'header' ? CONTENT_TYPES.header : CONTENT_TYPES.footer,
     ]),
+    ...output.passthroughParts.map((part): [string, string] => [`/${part.path}`, part.contentType]),
   ];
 
   const text: Array<[string, string]> = [
@@ -68,6 +69,10 @@ function assemble(ir: IRDocument, output: WriterOutput, created: string): Uint8A
   const entries: Record<string, [Uint8Array, ZipOptions]> = {};
   for (const [path, content] of text) entries[path] = [strToU8(content), ZIP_OPTIONS];
   for (const media of output.media) entries[media.path] = [media.data, ZIP_OPTIONS];
+  for (const part of output.passthroughParts) {
+    entries[part.path] = [part.data, ZIP_OPTIONS];
+    if (part.rels) entries[part.rels.path] = [strToU8(part.rels.xml), ZIP_OPTIONS];
+  }
   return zipSync(entries);
 }
 

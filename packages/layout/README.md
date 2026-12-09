@@ -63,6 +63,61 @@ body block 3; `s0/3/1` is child 1 of an sdt; `s0/3/r2c0.1` is block 1 in row 2, 
   exact metrics; they are documented here and in `measure.ts`.
 - `createDomMeasurer(doc?)` uses canvas `measureText` when a canvas context exists and falls
   back to the heuristic otherwise (Node, jsdom).
+- `createFontMeasurer({ fonts, aliases?, lineFactors?, fallback? })` measures with real font
+  programs (ADR-6). `fonts` maps a lower-cased family name to `{ regular, bold?, italic?, boldItalic? }`,
+  each a `Uint8Array` of a TrueType or OpenType file. Advances are summed per code point from `hmtx`
+  (through `cmap` formats 4 and 12) and scaled by size. Line height is single spacing from
+  `usWinAscent + usWinDescent` (Word's single-line rule on Windows), then the line rule. Kerning is
+  not applied. Bold and italic pick the matching file and fall back to the nearest one. Office names
+  resolve through `DEFAULT_ALIASES` (Calibri to Carlito, Cambria to Caladea, Arial to Liberation Sans,
+  Times New Roman to Liberation Serif, Courier New to Liberation Mono). Families not supplied go to
+  `fallback` (default: the heuristic). Malformed fonts throw at creation, naming the family and variant.
+- `parseFontProgram(bytes)` reads one font file: `unitsPerEm`, `advance(codePoint)`, `glyphId(codePoint)`,
+  `lineMetrics()` (win ascent and descent, line gap 0) and `metrics` (hhea, OS/2 typo and win values,
+  and the USE_TYPO_METRICS flag). It throws `FontFormatError` on malformed input. It has no dependencies.
+
+#### Using the font measurer
+
+The package does not read files. Load the bytes yourself, or run the fetch script once:
+
+```bash
+pnpm --filter @amusendame/beakblock-layout fetch-fonts
+```
+
+The script downloads Carlito, Caladea and Liberation Sans, Serif and Mono (regular, bold, italic and bold
+italic) from their upstream repositories into `fonts/`, checks each file against a pinned SHA-256, and writes
+`fonts/LICENSES.md` with the OFL texts in `fonts/licenses/`. The `.ttf` files are git-ignored. Run it with
+`--force` to download again. Hashes not yet pinned are printed as unverified.
+
+```ts
+import { readFile } from 'node:fs/promises';
+import { createFontMeasurer } from '@amusendame/beakblock-layout';
+
+const font = (name: string) => readFile(`fonts/${name}`).then((b) => new Uint8Array(b));
+const measurer = createFontMeasurer({
+  fonts: {
+    carlito: {
+      regular: await font('Carlito-Regular.ttf'),
+      bold: await font('Carlito-Bold.ttf'),
+      italic: await font('Carlito-Italic.ttf'),
+      boldItalic: await font('Carlito-BoldItalic.ttf'),
+    },
+  },
+});
+```
+
+#### Line factors and calibration
+
+`lineFactors` replaces the file's single-line factor (em) for a resolved family. `DEFAULT_LINE_FACTORS` is
+empty on purpose: the file metrics are used until a value is calibrated against Word. To calibrate, set up
+one paragraph per family and size (for example 10, 11 and 12pt, single spacing) in Word on Windows, export
+to PDF, and read the baseline-to-baseline pitch of consecutive lines. Divide by the font size to get the
+factor, record the Word version and the font file hash next to it, and only then add it to `lineFactors`.
+
+The file factors are not all equal to the heuristic. Carlito reads 1.22 em (the heuristic uses 1.22).
+Caladea reads 1.30 em (the heuristic uses 1.17), so Cambria paragraphs measured with the bundled file are
+taller than the heuristic gives. Liberation Sans reads 1.117 and Liberation Serif 1.107 (the heuristic uses 1.15).
+Calibrate Caladea first.
 
 Line heights: `auto` is a multiplier (`line: 1.15`, as the IR stores it). Values above 10 with
 `auto` are read as OOXML 240ths. `exact` is points. `atLeast` is `max(line, natural height)`.
@@ -136,6 +191,8 @@ carry metadata only; tests assert that the document object and JSON are unchange
 - Passthrough blocks are a fixed 24pt height with their preview text.
 - Header and footer fragments are measured with placeholders, so their heights do not change per page.
 - The heuristic metrics are approximations; fidelity against the server rendition is the job of the CI page-count check.
+- `createFontMeasurer` does not apply kerning, and its line factors are not yet calibrated against Word (see above).
+  The editor and print output do not yet use it by default.
 
 ## Performance (heuristic measurer, `src/perf.test.ts`)
 
@@ -157,7 +214,9 @@ Suites: `measure.test.ts` (measurers and line rules), `layout.test.ts` (line bre
 widow and orphan, page breaks, tables, sections, fields, header variants), `incremental.test.ts`
 (relayout equivalence), `print.test.ts` (escaping, page counts, watermark and stamp),
 `plugin.test.ts` (plugin non-mutation with injected measurement), `fixtures.test.ts` (the shared rich
-SOP fixture), `perf.test.ts`.
+SOP fixture), `perf.test.ts`, `fontProgram.test.ts` and `fontMeasurer.test.ts` (synthetic SFNT fonts built in
+`src/__fixtures__/sfnt.ts`, so no font files or network are needed), and `fontMeasurer.fonts.test.ts`, which checks
+the fetched files and is skipped when `fonts/` is empty.
 
 `fixtures.test.ts` imports `@amusendame/beakblock-schema` by relative path because this package does
 not declare it as a dependency. Declaring it as a devDependency would remove the relative import.

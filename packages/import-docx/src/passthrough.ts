@@ -14,7 +14,13 @@ import { OOXML_PASSTHROUGH_TYPE } from './context';
 type NodeSpec = NonNullable<BeakExtension['nodes']>[string];
 type NodeViewCtor = NonNullable<BeakExtension['nodeViews']>[string];
 
-/** Node spec for the `ooxmlPassthrough` block (block atom, attrs `id`, `xml`, `preview`). */
+/**
+ * Node spec for the `ooxmlPassthrough` block (block atom).
+ *
+ * Attrs are `id`, `xml`, `preview`, plus `rels` (relationships referenced by `xml`) and
+ * `parts` (package parts those relationships reach). `rels` and `parts` live in attrs only:
+ * they are not written to the DOM, because parts can be large.
+ */
 export const OOXML_PASSTHROUGH_NODE_SPEC: NodeSpec = {
   group: 'block',
   atom: true,
@@ -24,6 +30,8 @@ export const OOXML_PASSTHROUGH_NODE_SPEC: NodeSpec = {
     id: { default: null },
     xml: { default: '' },
     preview: { default: '' },
+    rels: { default: null },
+    parts: { default: null },
   },
   parseDOM: [
     {

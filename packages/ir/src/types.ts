@@ -24,6 +24,9 @@ import type {
   StyleSheet,
 } from '@amusendame/beakblock-schema';
 
+/** Block prop that carries the DOCX origin of a paragraph (see {@link IROoxmlOrigin}). */
+export const OOXML_PROP = 'ooxml';
+
 /** IR format version written by this package. */
 export const IR_VERSION = 1 as const;
 
@@ -76,6 +79,75 @@ export interface IRSource {
    * represented; the rest is in `props` and `raw`, and exporters that cannot write it should report it.
    */
   unknown?: boolean;
+  /**
+   * Extension: original OOXML of a DOCX block, kept so that export can splice edits into the source
+   * properties instead of regenerating them, and keep unchanged blocks byte for byte.
+   */
+  ooxml?: IROoxmlOrigin;
+}
+
+/**
+ * Original DOCX markup of a block and, for paragraphs, its runs (extension, DOCX source fidelity).
+ *
+ * The raw slices are exact serialised XML. `paraProps` and each run's `props` are the values parsed at
+ * import time; export compares the current IR values with them and rewrites only the children whose
+ * values changed, so unmodelled children (keepNext-style flags, tabs, revisions, ...) survive.
+ *
+ * Top-level body blocks (paragraphs, tables, content controls, passthroughs and the images a paragraph
+ * contained) also record their body element `index`, the number of IR blocks the element produced
+ * (`claims`) and a `signature` of the block as imported. Splice export uses these to keep the original
+ * element bytes when the block is unchanged.
+ */
+export interface IROoxmlOrigin {
+  /** Package part the paragraph came from, for example `word/document.xml`. */
+  part: string;
+  /** Index of the element among the part's body-level elements (w:body, w:hdr or w:ftr children). */
+  index?: number;
+  /** Exact original `<w:pPr>...</w:pPr>`, absent when the paragraph had no paragraph properties. */
+  pPr?: string;
+  /** Paragraph props parsed from `pPr` at import time; the baseline used to detect edits. */
+  paraProps?: ParaProps;
+  /** One entry per imported run, in document order. */
+  runs?: IROoxmlRunOrigin[];
+  /**
+   * Plain text of the paragraph as imported (run text, field results and line breaks, see `textOfInline`).
+   * Export aligns the current text against it to find which original run each current run came from.
+   */
+  text?: string;
+  /**
+   * SHA-256 (lowercase hex) of the DOCX package the origin was read from. Export reuses origin bytes only
+   * when the package it writes into has the same hash.
+   */
+  packageHash?: string;
+  /**
+   * Number of IR blocks the importer produced from the body element at `index`. A paragraph with an
+   * image or a passthrough yields several blocks; splice export keeps the element only when all of them
+   * are still present and unchanged.
+   */
+  claims?: number;
+  /**
+   * Stable signature of the block as imported. Tables, content controls, passthroughs and images carry
+   * `blockSignature`. Paragraphs carry `paragraphStructureSignature` (inline shape: links, revisions,
+   * fields, breaks); their text and props are compared through `text`, `paraProps` and `runs`.
+   */
+  signature?: string;
+}
+
+/** Origin of an imported run: its character range in the paragraph's plain text and its raw `w:rPr`. */
+export interface IROoxmlRunOrigin {
+  /** Inclusive start offset in the paragraph's plain text. */
+  start: number;
+  /** Exclusive end offset in the paragraph's plain text. */
+  end: number;
+  /** Exact original `<w:rPr>...</w:rPr>`, absent when the run had none. */
+  rPr?: string;
+  /** Run props parsed from `rPr` at import time; the baseline used to detect edits. */
+  props: RunProps;
+  /**
+   * The imported text of the range. Export uses it to check that the paragraph still has that text
+   * at [start, end); once the text is edited, offsets no longer match and the origin is not used.
+   */
+  text?: string;
 }
 
 /** Table cell and row level look flags. */
@@ -150,11 +222,57 @@ export interface IRSdt {
   source?: IRSource;
 }
 
-/** Opaque XML preserved verbatim (for example DOCX parts the editor cannot model). */
+/** A relationship of a package part, as written in its `.rels` file. */
+export interface IRPackageRel {
+  /** Relationship id, for example `rId1`. */
+  id: string;
+  /** Relationship type URI. */
+  type: string;
+  /**
+   * Internal targets are package paths relative to the package root (for example
+   * `word/embeddings/Microsoft_Excel_Worksheet.xlsx`). External targets are kept as written.
+   */
+  target: string;
+  /** `External` for links outside the package; absent for internal targets. */
+  targetMode?: 'External';
+}
+
+/**
+ * A relationship referenced by a passthrough fragment (an `r:id`, `r:embed`, `r:dm` and so on).
+ * Its `id` is the value used in the fragment's XML, in the source part's relationships.
+ */
+export interface IRPassthroughRel extends IRPackageRel {
+  /** Package path of the internal target when its bytes are carried in the block's `parts`. */
+  part?: string;
+}
+
+/** A package part copied with a passthrough block, such as a chart or its embedded workbook. */
+export interface IRPackagePart {
+  /** Package path of the part, for example `word/charts/chart1.xml`. */
+  path: string;
+  /** Content type from `[Content_Types].xml` (an Override by part name, else a Default by extension). */
+  contentType?: string;
+  /** The part bytes, base64 encoded. */
+  data: string;
+  /** Relationships of this part (its own `.rels`), so nested parts can be written back exactly. */
+  rels?: IRPackageRel[];
+}
+
+/**
+ * Opaque XML preserved verbatim (for example DOCX parts the editor cannot model).
+ *
+ * `rels` and `parts` are present when the fragment references other package parts
+ * (charts, embedded workbooks, SmartArt drawings). Exporters that support them copy the
+ * parts into the output and rewrite the relationship ids in `xml`.
+ */
 export interface IRPassthrough {
   type: 'passthrough';
   xml: string;
   preview?: string;
+  /** Relationships referenced by `xml`, one per id. */
+  rels?: IRPassthroughRel[];
+  /** Package parts reachable from `rels` (transitively through each part's own `rels`). */
+  parts?: IRPackagePart[];
   source?: IRSource;
 }
 

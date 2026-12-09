@@ -33,6 +33,14 @@ export type {
 } from './types';
 
 export { createDomMeasurer, createHeuristicMeasurer } from './measure';
+export {
+  createFontMeasurer,
+  DEFAULT_ALIASES,
+  DEFAULT_LINE_FACTORS,
+} from './fontMeasurer';
+export type { FontFamilyFiles, FontMeasurerOptions } from './fontMeasurer';
+export { parseFontProgram, FontFormatError } from './fontProgram';
+export type { FontLineMetrics, FontProgram } from './fontProgram';
 export { layoutDocument, relayout } from './layout';
 export { formatDate } from './fields';
 export { renderPrintHTML, renderPrintToWindow, escapeHtml } from './print';

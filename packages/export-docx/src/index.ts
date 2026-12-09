@@ -17,6 +17,8 @@
 
 export { exportDocx, exportDocxBlob, exportDocxWithReport, irToDocumentXml, DOCX_MIME, DEFAULT_FONT_MAP } from './export';
 export type { ExportDocxResult } from './export';
+export { spliceDocx } from './splice';
+export type { SpliceResult, SpliceSummary } from './splice';
 export type {
   ExportDocxOptions,
   ExportLoss,

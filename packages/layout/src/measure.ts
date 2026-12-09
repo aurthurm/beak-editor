@@ -105,7 +105,18 @@ export function lineHeightFor(
   spacing: MeasureSpacing | null | undefined,
   font: string | undefined
 ): number {
-  const factor = familyMetrics(font).lineFactor;
+  return lineHeightWithFactor(fontSizePt, familyMetrics(font).lineFactor, spacing);
+}
+
+/**
+ * Applies a line rule to a single-spacing height of `factor` em (ascent plus descent). The
+ * font measurer calls this with factors read from the font files.
+ */
+export function lineHeightWithFactor(
+  fontSizePt: number,
+  factor: number,
+  spacing: MeasureSpacing | null | undefined
+): number {
   const natural = fontSizePt * factor;
   if (!spacing) return natural;
   if (spacing.lineRule === 'exact') return twipsToPt(spacing.line);
