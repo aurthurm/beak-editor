@@ -99,8 +99,19 @@ export interface IRSource {
  * element bytes when the block is unchanged.
  */
 export interface IROoxmlOrigin {
-  /** Package part the paragraph came from, for example `word/document.xml`. */
+  /** Package part the paragraph came from, for example `word/document.xml`. See {@link OOXML_ORIGIN_VERSION}. */
   part: string;
+  /**
+   * Version of the import that wrote this origin. Absent on origins written before versioning (version 1).
+   * Export uses it to decide whether a run key missing from the block styles was editable at import
+   * (see {@link runKeyModelledAt}).
+   */
+  version?: number;
+  /**
+   * Plain-text offsets (in `text`) at which the paragraph had a page break. The editor has no inline page
+   * break, so these are carried back onto the paragraph on export (see `carryPageBreaks` in the ir package).
+   */
+  breaks?: number[];
   /**
    * Index of the element among its parent's element children: the body, header or footer for top-level
    * blocks, the cell or content control for nested blocks, the table for rows and the row for cells.
@@ -142,8 +153,32 @@ export interface IROoxmlOrigin {
   head?: string;
 }
 
+/**
+ * Version of the DOCX origin format written by the importer. Version 2 models font, highlight and vertical
+ * alignment as editable at import. Origins without a version (version 1) were written before the editor
+ * modelled these, so a value missing from the block styles means that the editor never had it: export keeps
+ * the original value instead of treating it as cleared.
+ */
+export const OOXML_ORIGIN_VERSION = 2;
+
+/**
+ * Run prop keys and the origin version from which the editor models them. A key absent from the block styles
+ * counts as cleared only when the origin's version is at least this value. Keys not listed were always editable.
+ */
+const RUN_KEY_MODELLED_SINCE: Readonly<Record<string, number>> = { font: 2, highlight: 2, vertAlign: 2 };
+
+/**
+ * `true` when the editor modelled the run prop `key` at the time the origin was imported, so that a missing
+ * value means it was cleared. Used by export to tell a removed value from one the editor never had.
+ */
+export function runKeyModelledAt(origin: { version?: number }, key: string): boolean {
+  return (origin.version ?? 1) >= (RUN_KEY_MODELLED_SINCE[key] ?? 1);
+}
+
 /** Origin of an imported run: its character range in the paragraph's plain text and its raw `w:rPr`. */
 export interface IROoxmlRunOrigin {
+  /** Version of the import that wrote this origin. Absent on origins written before versioning (version 1). */
+  version?: number;
   /** Inclusive start offset in the paragraph's plain text. */
   start: number;
   /** Exclusive end offset in the paragraph's plain text. */

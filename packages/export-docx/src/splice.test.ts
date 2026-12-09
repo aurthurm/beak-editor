@@ -133,6 +133,8 @@ describe('paragraphUnchanged', () => {
 
   it('treats a cleared font or highlight as an edit, and an unchanged one as no edit', () => {
     const origin = originFor('Hi', { bold: true, font: 'Arial', highlight: 'yellow' } as RunProps);
+    // Version 2 origins model font and highlight, so a missing value there is a clear.
+    origin.runs![0].version = 2;
     expect(runPropsChanged(origin.runs![0], { bold: true, font: 'Arial', highlight: 'yellow' } as RunProps)).toBe(false);
     expect(runPropsChanged(origin.runs![0], { bold: true } as RunProps)).toBe(true);
     expect(paragraphUnchanged(paragraph('Hi', { bold: true } as RunProps, origin), origin)).toBe(false);

@@ -9,7 +9,7 @@ import {
   type RibbonGroup,
   type RibbonTab,
 } from '@amusendame/beakblock-commands';
-import { renderCommandButton } from './controls';
+import { renderColorControl, renderCommandButton, renderSelectControl } from './controls';
 import { useEditorTick } from './editorState';
 
 /**
@@ -48,6 +48,18 @@ export const Ribbon = defineComponent({
     let altPending = false;
 
     const definition = computed<RibbonDefinition>(() => props.ribbon ?? createDefaultRibbon());
+    /** Command id of the colour item whose swatch popover is open. */
+    const openColor = ref<string | null>(null);
+
+    function runCommand(id: string, args?: unknown): void {
+      props.registry?.execute(id, args);
+      openColor.value = null;
+      if (props.editor && !props.editor.isDestroyed) props.editor.pm.view.focus();
+    }
+
+    function toggleColor(id: string): void {
+      openColor.value = openColor.value === id ? null : id;
+    }
 
     const visibleTabs = computed<RibbonTab[]>(() => {
       void tick.value;
@@ -180,11 +192,23 @@ export const Ribbon = defineComponent({
                   h(
                     'div',
                     { class: 'bb-office-ribbon-items' },
-                    defs.map(({ def, item }) =>
-                      registry
-                        ? renderCommandButton(registry, def, { size: item.size ?? 'small', kind: item.kind })
-                        : null
-                    )
+                    defs.map(({ def, item }) => {
+                      if (!registry) return null;
+                      if (item.kind === 'select') {
+                        return renderSelectControl(item, registry.canExecute(def.id), props.editor, runCommand);
+                      }
+                      if (item.kind === 'color') {
+                        return renderColorControl(
+                          registry,
+                          def,
+                          item,
+                          openColor.value === item.command,
+                          () => toggleColor(item.command),
+                          runCommand
+                        );
+                      }
+                      return renderCommandButton(registry, def, { size: item.size ?? 'small', kind: item.kind });
+                    })
                   ),
                   h('div', { class: 'bb-office-ribbon-group-label', 'aria-hidden': 'true' }, group.label),
                 ]

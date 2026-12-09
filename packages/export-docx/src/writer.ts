@@ -57,6 +57,7 @@ import {
 } from './parts';
 import type { NumberingMaps } from './parts';
 import { mergeParagraphProps, mergeRunProps, unexportedRunChildren } from './sourceMerge';
+import { carryPageBreaks } from '@amusendame/beakblock-ir';
 import type { BorderSpec, ExportLoss, ExportLossCode } from './types';
 import { checkFragment, element, escapeXml, emu, valEl } from './xml';
 
@@ -630,7 +631,9 @@ export class DocxWriter {
     const props = merged ?? pPr(paragraphPropsInner(p.props, { pStyle: p.props.styleId, numPr }) + (sectPr ?? ''));
     const bookmark = this.bookmark(blockId);
     const source = origin ? { origin, blockId } : undefined;
-    return `<w:p>${props}${bookmark.start}${this.inlines(p.runs, source)}${bookmark.end}</w:p>`;
+    // The editor has no inline page break: the breaks recorded at import are put back where they were.
+    const runs = carryPageBreaks(p.runs, p.source?.ooxml?.breaks);
+    return `<w:p>${props}${bookmark.start}${this.inlines(runs, source)}${bookmark.end}</w:p>`;
   }
 
   private numPr(ref: IRParagraph['props']['numbering'], blockId?: string): string {

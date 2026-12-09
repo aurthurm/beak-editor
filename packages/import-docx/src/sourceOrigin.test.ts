@@ -66,7 +66,7 @@ describe('importDocx: source origin of paragraphs', () => {
 
   it('gives a run without a raw rPr no rPr field', async () => {
     const [p] = await paragraphsOf('<w:p><w:r><w:t>plain</w:t></w:r></w:p>');
-    expect(p.source?.ooxml?.runs).toEqual([{ start: 0, end: 5, props: {}, text: 'plain' }]);
+    expect(p.source?.ooxml?.runs).toEqual([{ version: 2, start: 0, end: 5, props: {}, text: 'plain' }]);
   });
 });
 

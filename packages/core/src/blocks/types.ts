@@ -22,6 +22,7 @@ export interface TextStyles {
   code?: boolean;
   textColor?: string;
   backgroundColor?: string;
+  /** Font size in points (Word's unit; DOCX `w:sz` is half-points). */
   fontSize?: number;
   /** Font family name, e.g. `Calibri` (maps to `w:rFonts`). */
   fontFamily?: string;

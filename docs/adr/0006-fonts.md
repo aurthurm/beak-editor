@@ -51,7 +51,16 @@ Option 2 is the target. The current state:
   can also measure with `measure: 'model'` (text wrapped by the measurer) or `measure: 'dom'` (rendered line
   boxes, with the model as fallback when there is no layout). See "How to opt in" below.
 - `DEFAULT_LINE_FACTORS` is empty. No Word measurement is in the repository, so no factor is set.
-- The metric parity test (browser against the server renderer) has not been run.
+- **Parity, automated (Node, 2026-12-09).** `fontParity.test.ts` loads the bundled families three ways: from bytes
+  (`createFontMeasurer` and `loadFontMeasurer`), from URLs through a mocked `fetch` serving the same bytes, and
+  checks that `measurerFingerprint` is identical for all three. It also checks that the layout gives the same
+  line breaks and page count from bytes and from URLs, and that print HTML line heights equal the layout's.
+  That check found a real mismatch: print took the paragraph style size for `line-height`, while the layout
+  charges each line at its largest run size (Word's rule). Print now uses the layout's rule, and split
+  paragraphs carry a `line-height` too. Print output changes for paragraphs whose runs are larger than their style.
+- **Not done:** the browser canvas against the server renderer. `measurerFingerprint` is the tool for it, but
+  no browser run has been made. The automated tests cannot show that a browser's font engine agrees with these
+  files.
 
 ## How to opt in
 
@@ -100,6 +109,9 @@ Follow-ups), so opting in changes the metrics to the font files' own values, not
   is larger than the heuristic's. The default editor and print output still use the heuristic.
 - The DOM line-box mode (`measure: 'dom'`) is covered by unit tests with mocked rectangles only. It has not
   been run in a browser, so the mid-paragraph widget placement and `posAtCoords` mapping are unverified.
+- Pagination applies widow/orphan control (two lines each side), `keepLines` and `keepNext` in `'dom'` and
+  `'model'` modes, using the node attrs. The keep rules are unit-tested only. Earlier Chrome checks of the
+  pagination plugin were made before these rules, so break positions in the browser may now differ.
 
 ## Follow-ups
 
@@ -111,8 +123,9 @@ Follow-ups), so opting in changes the metrics to the font files' own values, not
 - **Decide whether to commit the font binaries.** The 20 `.ttf` files (12 Liberation, 8 Carlito and Caladea)
   total about 7.2 MB, plus three licence texts. The OFL allows redistribution with the licence text. Committing them
   removes the fetch step; keeping them out keeps the repository small. Until decided, `fonts/*.ttf` is ignored.
-- **Run the font metric parity test** (browser canvas against the server renderer) and record the result here.
-  The canvas measurement and `createFontMeasurer` should agree within a small tolerance for the same font files.
+- **Run the browser parity check.** In the browser, load the same files with `loadFontMeasurer` and compare
+  `measurerFingerprint` with the server's (same bytes, tolerance about 0.01 pt). Record the result here.
+  The Node side is automated (see Parity above).
 - Apply pair kerning if Word's kerning setting is carried in the IR.
 
 ## References

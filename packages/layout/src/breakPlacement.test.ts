@@ -75,9 +75,14 @@ describe('page break placement', () => {
     const view = new EditorView(document.createElement('div'), { state: EditorState.create({ schema, doc }) });
     const listPos = doc.child(0).nodeSize;
     const secondItem = listPos + 1 + doc.child(1).child(0).nodeSize;
-    const breaks = computePageBreaks(view, 100, (_view, node) =>
+    // The intro leaves 50px; two list lines fit (130px), and two remain for the next page.
+    const breaks = computePageBreaks(view, 130, (_view, node) =>
       node.type.name === 'list'
-        ? { heightPx: 80, lineBottomsPx: [40, 80], linePos: (index: number) => (index === 1 ? secondItem + 2 : null) }
+        ? {
+            heightPx: 160,
+            lineBottomsPx: [40, 80, 120, 160],
+            linePos: (index: number) => (index === 2 ? secondItem + 2 : null),
+          }
         : 50
     );
     expect(breaks).toEqual([secondItem]);
@@ -97,5 +102,51 @@ describe('page break placement', () => {
     expect(document.querySelectorAll('#bb-pagination-styles')).toHaveLength(1);
     expect(document.getElementById('bb-pagination-styles')?.textContent).toBe(PAGINATION_CSS);
     [off, a, b].forEach((view) => view.destroy());
+  });
+
+  it('cuts a table after a single row when it is measured by rows', () => {
+    const view = new EditorView(document.createElement('div'), { state: EditorState.create({ schema, doc }) });
+    const listPos = doc.child(0).nodeSize;
+    const secondItem = listPos + 1 + doc.child(1).child(0).nodeSize;
+    const rows = (minLinesPerSide?: number) =>
+      computePageBreaks(view, 100, (_view, node) =>
+        node.type.name === 'list'
+          ? { heightPx: 120, lineBottomsPx: [40, 80, 120], linePos: (index: number) => (index === 1 ? secondItem : null), minLinesPerSide }
+          : 50
+      );
+    // Two-line widow/orphan control cannot cut three lines after one; a row-measured block can.
+    expect(rows()).toEqual([listPos]);
+    expect(rows(1)).toEqual([secondItem]);
+    view.destroy();
+  });
+
+  it('starts a new page after a page break or section break, with the section page height', () => {
+    const breakSchema = new Schema({
+      nodes: {
+        doc: { content: 'block+' },
+        paragraph: { group: 'block', content: 'text*', toDOM: () => ['p', 0] },
+        pageBreak: { group: 'block', atom: true, toDOM: () => ['hr'] },
+        sectionBreak: { group: 'block', atom: true, attrs: { pageSetup: { default: null } }, toDOM: () => ['hr'] },
+        text: {},
+      },
+    });
+    const para = (t: string) => breakSchema.node('paragraph', null, breakSchema.text(t));
+    const small = { size: { widthTwips: 12240, heightTwips: 3000 }, orientation: 'landscape', margins: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0, gutter: 0 } };
+    const breakDoc = breakSchema.node('doc', null, [
+      para('a'),
+      breakSchema.node('pageBreak'),
+      para('b'),
+      breakSchema.node('sectionBreak', { pageSetup: small }),
+      para('c'),
+      para('d'),
+      para('e'),
+    ]);
+    const view = new EditorView(document.createElement('div'), { state: EditorState.create({ schema: breakSchema, doc: breakDoc }) });
+    const offsets: number[] = [];
+    breakDoc.forEach((_node, offset) => offsets.push(offset));
+    // Each paragraph is 100px; a 1000px page holds them all, the section's 3000-twip page (200px) holds two.
+    const breaks = computePageBreaks(view, 1000, (_v, node) => (node.type.name === 'paragraph' ? 100 : 0));
+    expect(breaks).toEqual([offsets[2], offsets[4], offsets[6]]);
+    view.destroy();
   });
 });

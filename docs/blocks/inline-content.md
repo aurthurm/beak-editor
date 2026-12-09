@@ -23,7 +23,7 @@ Plain text with optional **styles** (maps to ProseMirror marks).
 }
 ```
 
-Omitted style keys are treated as off / default. Valid style keys match [`TextStyles`](../../packages/core/src/blocks/types.ts): `bold`, `italic`, `underline`, `strikethrough`, `code`, `textColor`, `backgroundColor`, `fontSize`.
+Omitted style keys are treated as off / default. Valid style keys match [`TextStyles`](../../packages/core/src/blocks/types.ts): `bold`, `italic`, `underline`, `strikethrough`, `code`, `textColor`, `backgroundColor`, `fontSize` (points), `fontFamily`, `highlight`, `superscript`, `subscript`.
 
 ## `link`
 

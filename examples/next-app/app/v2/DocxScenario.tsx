@@ -59,7 +59,7 @@ function ImportEditor({ blocks, onEditor }: { blocks: Block[]; onEditor: (editor
     return () => onEditor(null);
   }, [editor, onEditor]);
   return (
-    <OfficeShell editor={editor} mode="office" rulers={false} navigation={false} statusBar={false} showRibbon={false}>
+    <OfficeShell editor={editor} mode="office" rulers={false} navigation={false} statusBar={false}>
       <BeakBlockView editor={editor} className="editor-view v2-office-view" />
     </OfficeShell>
   );

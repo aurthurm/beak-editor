@@ -26,7 +26,17 @@ export { createBuiltInCommands, newBlockId } from './builtins';
 
 export { BUILTIN_ICON_PATHS, hasBuiltinIcon } from './icons';
 
-export { createDefaultRibbon, getContextualTabs } from './ribbon';
+export {
+  createDefaultRibbon,
+  getContextualTabs,
+  RIBBON_COLOR_SWATCHES,
+  WORD_HIGHLIGHT_SWATCHES,
+  SHADING_SWATCHES,
+  FONT_FAMILY_OPTIONS,
+  FONT_SIZE_OPTIONS,
+} from './ribbon';
+
+export { readMarkAttribute, resolveSelectOptions, DEFAULT_OPTION_VALUE } from './marks';
 
 export { normalizeBinding, formatShortcutHint, eventCandidates, isMacPlatform } from './keymap';
 
@@ -40,10 +50,13 @@ export type {
   CommandSearchResult,
   PolicyCheck,
   PolicyResult,
+  RibbonCommandItem,
   RibbonContext,
   RibbonDefinition,
   RibbonGroup,
   RibbonItem,
   RibbonItemKind,
+  RibbonOption,
+  RibbonSelectItem,
   RibbonTab,
 } from './types';

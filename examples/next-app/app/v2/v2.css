@@ -775,3 +775,30 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+/*
+ * Office SOP: render the editor in the document's fonts (Carlito for Calibri, Caladea for Cambria, served
+ * by app/api/fonts) at the Normal style size, so the page breaks measured from the rendered lines match
+ * the layout engine's font metrics. Without the fonts (not fetched) the browser falls back to sans-serif.
+ */
+@font-face { font-family: 'Carlito'; src: url('/api/fonts/Carlito-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+@font-face { font-family: 'Carlito'; src: url('/api/fonts/Carlito-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+@font-face { font-family: 'Carlito'; src: url('/api/fonts/Carlito-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+@font-face { font-family: 'Carlito'; src: url('/api/fonts/Carlito-BoldItalic.ttf') format('truetype'); font-weight: 700; font-style: italic; }
+@font-face { font-family: 'Caladea'; src: url('/api/fonts/Caladea-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+@font-face { font-family: 'Caladea'; src: url('/api/fonts/Caladea-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+@font-face { font-family: 'Caladea'; src: url('/api/fonts/Caladea-Italic.ttf') format('truetype'); font-weight: 400; font-style: italic; }
+@font-face { font-family: 'Caladea'; src: url('/api/fonts/Caladea-BoldItalic.ttf') format('truetype'); font-weight: 700; font-style: italic; }
+/* Word font names resolve to their metric-compatible fonts, so runs set to Calibri or Cambria render like the layout measures them. */
+@font-face { font-family: 'Calibri'; src: local('Calibri'), url('/api/fonts/Carlito-Regular.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'Calibri'; src: local('Calibri Bold'), url('/api/fonts/Carlito-Bold.ttf') format('truetype'); font-weight: 700; }
+@font-face { font-family: 'Cambria'; src: local('Cambria'), url('/api/fonts/Caladea-Regular.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'Cambria'; src: local('Cambria Bold'), url('/api/fonts/Caladea-Bold.ttf') format('truetype'); font-weight: 700; }
+
+.v2-office-view,
+.v2-office-view .beakblock-container,
+.v2-office-view .beakblock-editor {
+  --ob-font-family: 'Carlito', 'Calibri', sans-serif;
+  --ob-font-heading: 'Carlito', 'Calibri', sans-serif;
+  --ob-font-size: 11pt;
+}

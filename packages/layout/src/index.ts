@@ -33,6 +33,8 @@ export type {
 } from './types';
 
 export { createDomMeasurer, createHeuristicMeasurer } from './measure';
+export { measurerFingerprint, MEASURER_FINGERPRINT_SAMPLES } from './fingerprint';
+export type { MeasurerFingerprintEntry, MeasurerSample } from './fingerprint';
 export { loadFontMeasurer } from './fontLoader';
 export type { FontFamilySources, FontSource, LoadFontMeasurerOptions } from './fontLoader';
 export { createDomLineMeasurer, groupLineBoxes } from './domLines';
@@ -52,6 +54,7 @@ export type { PrintOptions } from './print';
 export {
   createPaginationPlugin,
   computePageBreaks,
+  keepFlagsOf,
   contentHeightPx,
   outsideStartedBlocks,
   PAGINATION_CSS,
@@ -59,6 +62,7 @@ export {
 } from './pagination-plugin';
 export type {
   BlockMeasure,
+  ComputeBreaksOptions,
   PaginationMeasureMode,
   PaginationPluginOptions,
   PaginationState,

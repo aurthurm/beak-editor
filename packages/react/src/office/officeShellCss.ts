@@ -140,6 +140,14 @@ export const officeShellCSS = `
   width: 24px; height: 24px; padding: 0; border: 1px solid var(--bb-office-border); border-radius: 2px; cursor: pointer;
   font: 11px var(--bb-office-font); color: var(--bb-office-muted);
 }
+.bb-office-select {
+  height: 22px; margin: 2px 2px 0; padding: 0 2px; min-width: 0; font: 12px var(--bb-office-font); color: inherit;
+  background: #fff; border: 1px solid var(--bb-office-border); border-radius: 2px;
+}
+.bb-office-select[data-select-id="font-family"] { width: 150px; }
+.bb-office-select[data-select-id="font-size"] { width: 64px; }
+.bb-office-select:focus-visible { outline: 2px solid var(--bb-office-accent); outline-offset: 1px; }
+.bb-office-select:disabled { opacity: 0.5; }
 
 /* Body and navigation */
 .bb-office-body { display: flex; flex: 1 1 auto; min-height: 0; }

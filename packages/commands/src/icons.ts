@@ -76,6 +76,7 @@ export const BUILTIN_ICON_PATHS: Readonly<Record<string, string>> = {
   layout: 'M3 3h18v18H3zM3 9h18M9 9v12',
   type: 'M4 7V4h16v3M9 20h6M12 4v16',
   save: 'M5 3h11l3 3v15H5zM8 3v6h8V3M8 21v-7h8v7',
+  'paint-bucket': 'm19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11zM5 2l5 5M2 13h15M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4z',
 };
 
 /** True when a built-in icon name has path data. */

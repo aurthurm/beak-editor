@@ -13,8 +13,9 @@
  * - A paragraph is unchanged when its text, paragraph props, run props and inline structure (links,
  *   revisions, fields, breaks, images) match the import. Other changes are not detected.
  * - Section properties are kept when the base final `w:sectPr` describes the same page setup, titles and
- *   header or footer text. Otherwise all section properties are generated and the base header and footer
- *   parts stay in the package, unreferenced. Section breaks inside the body are always regenerated.
+ *   header or footer text. Otherwise all section properties are generated from the IR, referencing the parts
+ *   that the section still has. A header or footer reference a section no longer has is dropped, and its part is
+ *   removed unless another section uses it. Section breaks inside the body are always regenerated.
  * - Generated relationships, media and parts get ids and names that the base package does not use.
  *   Numbering instances that the base lacks are appended to `numbering.xml`; styles that the base lacks are
  *   copied from the IR style sheet.
@@ -27,11 +28,12 @@ import { strToU8, unzipSync, zipSync } from 'fflate';
 import type { ZipOptions } from 'fflate';
 import {
   blockSignature,
+  carryPageBreaks,
   hashPackage,
   paragraphStructureSignature,
   stableStringify,
 } from '@amusendame/beakblock-ir';
-import { sdtHeadSignature, tableHeadSignatures } from '@amusendame/beakblock-ir';
+import { tableHeadSignatures } from '@amusendame/beakblock-ir';
 import type {
   IRBlock,
   IRDocument,
@@ -45,6 +47,7 @@ import type {
 } from '@amusendame/beakblock-ir';
 
 import { createFontResolver, pPr } from './formatting';
+import { valEl } from './xml';
 import type { FontResolver } from './formatting';
 import { ZIP_OPTIONS } from './export';
 import { paragraphPropsChanged, runPropsChanged, elementSpans, splitRoot, topLevelChildren } from './sourceMerge';
@@ -232,7 +235,8 @@ function originalTextOf(origin: IROoxmlOrigin): string {
  * same paragraph props and, for every run, the same props as the imported run it came from.
  */
 export function paragraphUnchanged(p: IRParagraph, origin: IROoxmlOrigin): boolean {
-  if (origin.signature !== paragraphStructureSignature(p.runs)) return false;
+  // Page breaks the editor cannot hold are put back from the origin before the structure is compared.
+  if (origin.signature !== paragraphStructureSignature(carryPageBreaks(p.runs, origin.breaks))) return false;
   if (paragraphText(p) !== originalTextOf(origin)) return false;
   if (paragraphPropsChanged(origin, p.props)) return false;
   const pieces = origin.runs ?? [];
@@ -646,6 +650,135 @@ function spliceBlocks(scope: SpliceScope, part: string, container: Container, it
   return { xml: pieces.join(''), kept, direct, deep, paragraph };
 }
 
+/**
+ * Children of `w:tblPr` in ECMA-376 schema order. The owned ones are modelled by the editor (style, width, layout and
+ * look); the others are never rewritten.
+ */
+const TBL_PR_ORDER: readonly string[] = [
+  'w:tblStyle', 'w:tblpPr', 'w:tblOverlap', 'w:bidiVisual', 'w:tblStyleRowBandSize', 'w:tblStyleColBandSize', 'w:tblW', 'w:jc',
+  'w:tblCellSpacing', 'w:tblInd', 'w:tblBorders', 'w:shd', 'w:tblLayout', 'w:tblCellMar', 'w:tblLook', 'w:tblCaption',
+  'w:tblDescription', 'w:tblPrChange',
+];
+const TBL_PR_OWNED: ReadonlySet<string> = new Set(['w:tblStyle', 'w:tblW', 'w:tblLayout', 'w:tblLook']);
+/**
+ * Children of `w:tcPr` in ECMA-376 schema order. Only `tcW`, `gridSpan` and `vMerge` are owned: the editor models
+ * those, so the others (shading, borders, vertical alignment) are not rebuilt from the IR and are kept as they are.
+ */
+const TC_PR_ORDER: readonly string[] = [
+  'w:cnfStyle', 'w:tcW', 'w:gridSpan', 'w:hMerge', 'w:vMerge', 'w:tcBorders', 'w:shd', 'w:noWrap', 'w:tcMar', 'w:textDirection',
+  'w:tcFitText', 'w:vAlign', 'w:hideMark', 'w:headers', 'w:cellIns', 'w:cellDel', 'w:cellMerge', 'w:tcPrChange',
+];
+const TC_PR_OWNED: ReadonlySet<string> = new Set(['w:tcW', 'w:gridSpan', 'w:vMerge']);
+/** Children of `w:sdtPr` in schema order; `w:id`, `w:placeholder` and the rest are kept as they are. */
+const SDT_PR_ORDER: readonly string[] = [
+  'w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:lock', 'w:placeholder', 'w:temporary', 'w:showingPlcHdr', 'w:dataBinding', 'w:label',
+  'w:tabIndex', 'w:docPartObj', 'w:equation', 'w:comboBox', 'w:date', 'w:docPartList', 'w:dropDownList', 'w:picture',
+  'w:richText', 'w:text', 'w:citation', 'w:group', 'w:bibliography',
+];
+const SDT_PR_OWNED: ReadonlySet<string> = new Set(['w:alias', 'w:tag', 'w:lock']);
+
+/** Bit of each `w:tblLook` flag in the legacy `w:val` hex value. */
+const LOOK_BITS: ReadonlyArray<readonly [string, number]> = [
+  ['firstRow', 0x0020],
+  ['lastRow', 0x0040],
+  ['firstColumn', 0x0080],
+  ['lastColumn', 0x0100],
+  ['noHBand', 0x0200],
+  ['noVBand', 0x0400],
+];
+
+/**
+ * The flags a `w:tblLook` element sets. The explicit attributes win over the legacy `w:val` bits, so `w:val="04A0"`
+ * equals the same element with the six attributes written out.
+ */
+function lookFlags(xml: string): string {
+  const val = /\bw:val="([0-9A-Fa-f]+)"/.exec(xml)?.[1];
+  const bits = val === undefined ? 0 : Number.parseInt(val, 16);
+  return LOOK_BITS.map(([name, bit]) => {
+    const attr = new RegExp(`\\bw:${name}="([^"]*)"`).exec(xml)?.[1];
+    const on = attr === undefined ? (bits & bit) !== 0 : attr === '1' || attr === 'true' || attr === 'on';
+    return `${name}=${on}`;
+  }).join(',');
+}
+
+/** Two children of the same name are equal when they say the same thing (`w:tblLook` by its flags, others by their XML). */
+function sameChild(name: string, a: string, b: string): boolean {
+  if (name === 'w:tblLook') return lookFlags(a) === lookFlags(b);
+  return canonicalXml(a) === canonicalXml(b);
+}
+
+/** Tags with their attributes sorted, so that two elements compare equal whatever order their attributes were written in. */
+function canonicalXml(xml: string): string {
+  return xml.replace(/<([\w:.-]+)((?:\s+[\w:.-]+="[^"]*")*)\s*(\/?)>/g, (_tag, name: string, attrs: string, slash: string) => {
+    const pairs = [...attrs.matchAll(/([\w:.-]+)="([^"]*)"/g)].map((m) => `${m[1]}="${m[2]}"`).sort();
+    return `<${name}${pairs.map((pair) => ` ${pair}`).join('')}${slash}>`;
+  });
+}
+
+/** Inner XML of a property element (`w:trPr` and the like) as the writer returns it, `''` when it is absent. */
+function innerOfElement(xml: string, name: string): string {
+  return splitRoot(xml, name)?.inner ?? '';
+}
+
+/** Result of merging a property element: `kept` when nothing the IR owns changed, else the new element. */
+interface PropsMerge {
+  kept: boolean;
+  xml: string;
+}
+
+/**
+ * Merges a property element of a base element (`w:tblPr`, `w:trPr`, `w:tcPr`, `w:sdtPr`) with the children the
+ * IR now describes (`desiredInner`). Owned children that match the base keep their bytes; changed ones are
+ * replaced, new ones are inserted in schema order, and owned children the IR no longer describes are removed.
+ * Children the writer does not own are kept as they are. Returns `undefined` when the base cannot be read.
+ */
+function mergeProps(
+  name: string,
+  order: readonly string[],
+  owned: ReadonlySet<string>,
+  parentInner: string,
+  span: ElementSpan,
+  desiredInner: string,
+): PropsMerge | undefined {
+  const baseXml = parentInner.slice(span.start, span.end);
+  const baseInner = splitRoot(baseXml, name)?.inner;
+  const baseSpans = baseInner === undefined ? null : elementSpans(baseInner, 0, baseInner.length);
+  const desiredSpans = elementSpans(desiredInner, 0, desiredInner.length);
+  if (baseInner === undefined || baseSpans === null || desiredSpans === null) return undefined;
+  const wanted = new Map<string, string>();
+  for (const child of desiredSpans) {
+    if (owned.has(child.name)) wanted.set(child.name, desiredInner.slice(child.start, child.end));
+  }
+  const pieces: Array<{ name: string; xml: string }> = [];
+  const seen = new Set<string>();
+  let changed = false;
+  for (const child of baseSpans) {
+    const childXml = baseInner.slice(child.start, child.end);
+    if (!owned.has(child.name)) {
+      pieces.push({ name: child.name, xml: child.gap + childXml });
+      continue;
+    }
+    seen.add(child.name);
+    const want = wanted.get(child.name);
+    if (want !== undefined && sameChild(child.name, want, childXml)) {
+      pieces.push({ name: child.name, xml: child.gap + childXml });
+      continue;
+    }
+    changed = true;
+    if (want !== undefined) pieces.push({ name: child.name, xml: child.gap + want });
+  }
+  for (const [childName, want] of wanted) {
+    if (seen.has(childName)) continue;
+    changed = true;
+    const rank = order.indexOf(childName);
+    const at = pieces.findIndex((piece) => order.indexOf(piece.name) > rank);
+    if (at < 0) pieces.push({ name: childName, xml: want });
+    else pieces.splice(at, 0, { name: childName, xml: want });
+  }
+  if (!changed) return { kept: true, xml: '' };
+  return { kept: false, xml: `<${name}>${pieces.map((piece) => piece.xml).join('')}</${name}>` };
+}
+
 /** Splices a table: the properties and each row, so that unchanged rows keep their bytes. */
 function renderTable(scope: SpliceScope, part: string, base: BaseElement | undefined, table: IRTable): Rendered {
   const heads = tableHeadSignatures(table);
@@ -687,7 +820,14 @@ function renderTable(scope: SpliceScope, part: string, base: BaseElement | undef
   if (base && headKept && rowsKept && propsKept) {
     return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: false };
   }
-  const tblPr = propsKept ? spanXml(base!.inner, tblPrSpan!) : `<w:tblPr>${frame.tblPr}</w:tblPr>`;
+  // The table properties keep their base bytes when unchanged; otherwise only the owned children that changed are written.
+  let tblPr: string;
+  if (base && tblPrSpan && headKept) {
+    tblPr = spanXml(base.inner, tblPrSpan);
+  } else {
+    const merged = base && tblPrSpan ? mergeProps('w:tblPr', TBL_PR_ORDER, TBL_PR_OWNED, base.inner, tblPrSpan, frame.tblPr) : undefined;
+    tblPr = merged === undefined ? `<w:tblPr>${frame.tblPr}</w:tblPr>` : merged.kept ? spanXml(base!.inner, tblPrSpan!) : merged.xml;
+  }
   const grid = propsKept ? spanXml(base!.inner, gridSpan!) : `<w:tblGrid>${frame.gridXml}</w:tblGrid>`;
   return { xml: `<w:tbl>${tblPr}${grid}${rowsXml.join('')}</w:tbl>`, kept: false, direct, deep, paragraph: false };
 }
@@ -704,7 +844,9 @@ function renderRow(
 ): Rendered {
   const headKept = base !== undefined && row.source?.ooxml?.head === rowHead;
   const trPrSpan = base?.spans.find((span) => span.name === 'w:trPr');
-  const trPr = headKept ? (trPrSpan && base ? spanXml(base.inner, trPrSpan) : '') : scope.writer.rowPropsXml(row);
+  // The editor does not model row properties (a row round-trips as its id), so an edit cannot reach `w:trPr`: a base
+  // row keeps its `w:trPr` bytes even when its cells change, and only a new row is written from the IR.
+  const trPr = base && trPrSpan ? spanXml(base.inner, trPrSpan) : headKept ? '' : scope.writer.rowPropsXml(row);
   const cellContainer: Container = base ? { text: base.inner, spans: base.spans } : { text: '', spans: [] };
   const direct = zeroTally();
   const deep = zeroTally();
@@ -767,25 +909,39 @@ function renderCell(
   }
   const contentContainer: Container = base ? { text: base.inner, spans: base.spans } : { text: '', spans: [] };
   const content = spliceBlocks(scope, part, contentContainer, cell.blocks.map((block) => ({ block })), true);
-  if (base && headKept && content.kept && tcPrSpan) {
+  let tcPr: string;
+  let tcPrKept = false;
+  if (headKept && tcPrSpan && base) {
+    tcPr = spanXml(base.inner, tcPrSpan);
+    tcPrKept = true;
+  } else {
+    const merged =
+      base && tcPrSpan
+        ? mergeProps('w:tcPr', TC_PR_ORDER, TC_PR_OWNED, base.inner, tcPrSpan, innerOfElement(scope.writer.cellPropsXml(cell, grid, column), 'w:tcPr'))
+        : undefined;
+    tcPrKept = merged?.kept === true;
+    tcPr = merged === undefined ? scope.writer.cellPropsXml(cell, grid, column) : merged.kept ? spanXml(base!.inner, tcPrSpan!) : merged.xml;
+  }
+  if (base && tcPrKept && content.kept && tcPrSpan) {
     return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: true };
   }
-  const tcPr = headKept && tcPrSpan && base ? spanXml(base.inner, tcPrSpan) : scope.writer.cellPropsXml(cell, grid, column);
   return { xml: `<w:tc>${tcPr}${content.xml}</w:tc>`, kept: false, direct: content.direct, deep: content.deep, paragraph: true };
 }
 
 /** Splices a content control: its properties and its content. */
 function renderSdt(scope: SpliceScope, part: string, base: BaseElement | undefined, block: IRSdt): Rendered {
-  const headKept = base !== undefined && block.source?.ooxml?.head === sdtHeadSignature(block);
   const sdtPrSpan = base?.spans.find((span) => span.name === 'w:sdtPr');
   const contentSpan = base?.spans.find((span) => span.name === 'w:sdtContent');
   const contentBase = base && contentSpan ? elementOf(base.inner, contentSpan) : undefined;
   const contentContainer: Container = contentBase ? { text: contentBase.inner, spans: contentBase.spans } : { text: '', spans: [] };
   const content = spliceBlocks(scope, part, contentContainer, block.blocks.map((item) => ({ block: item })), true);
-  if (base && headKept && content.kept && sdtPrSpan) {
+  // Alias, tag and lock are compared with the base `w:sdtPr`; its other children (for example `w:id`) are kept.
+  const desired = `${block.alias !== undefined ? valEl('w:alias', block.alias) : ''}${block.tag ? valEl('w:tag', block.tag) : ''}${block.lock ? valEl('w:lock', block.lock) : ''}`;
+  const merged = base && sdtPrSpan ? mergeProps('w:sdtPr', SDT_PR_ORDER, SDT_PR_OWNED, base.inner, sdtPrSpan, desired) : undefined;
+  if (base && merged?.kept && content.kept) {
     return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: false };
   }
-  const sdtPr = headKept && sdtPrSpan && base ? spanXml(base.inner, sdtPrSpan) : scope.writer.sdtPrXml(block);
+  const sdtPr = merged === undefined ? scope.writer.sdtPrXml(block) : merged.kept ? spanXml(base!.inner, sdtPrSpan!) : merged.xml;
   return {
     xml: `<w:sdt>${sdtPr}<w:sdtContent>${content.xml}</w:sdtContent></w:sdt>`,
     kept: false,
@@ -938,6 +1094,11 @@ export async function spliceDocx(
   const usedNames = new Set(Object.keys(files));
   const sectPrOut: string[] = [];
   let sectPrRegenerated = false;
+  // References dropped because the section no longer has the header or footer: part path to relationship id.
+  const droppedRefs = new Map<string, string>();
+  // Base parts that some section still references in the output.
+  const keptPaths = new Set<string>();
+  const emptyContent = contentKey([]);
   sections.forEach((section, k) => {
     const base = baseSectPrs[k];
     const direct = base !== undefined ? referencesOf(base, baseRelTargets) : new Map<string, { rid: string; path: string }>();
@@ -950,6 +1111,15 @@ export async function spliceDocx(
         const key = `${kind}:${type}`;
         const blocks = set?.[type] ?? [];
         const existing = direct.get(key);
+        const last = lastRef.get(key);
+        // The section no longer has this header or footer. Without a reference Word inherits the previous section's
+        // part, so the reference is dropped only when no earlier section supplies content for this type.
+        if (existing && blocks.length === 0 && (last === undefined || last.content === emptyContent)) {
+          droppedRefs.set(existing.path, existing.rid);
+          added += 1;
+          lastRef.set(key, { content: emptyContent });
+          continue;
+        }
         if (existing && !spliced.has(existing.path)) {
           spliced.add(existing.path);
           const result = spliceHeaderPart(scope, tag, existing.path, files, blocks);
@@ -958,11 +1128,11 @@ export async function spliceDocx(
             if (result.relsXml !== undefined) partRelsEdits.set(relsPathOf(existing.path), result.relsXml);
           }
           refs.push(referenceXml(kind, type, existing.rid));
+          keptPaths.add(existing.path);
           lastRef.set(key, { origin: existing.path, content: contentKey(blocks) });
           continue;
         }
         const content = contentKey(blocks);
-        const last = lastRef.get(key);
         // Inherits the part of an earlier section, which holds the same content.
         if (!existing && last && last.content === content) continue;
         if (!existing && !last && blocks.length === 0) continue;
@@ -984,6 +1154,10 @@ export async function spliceDocx(
       sectPrOut.push(writer.sectPrWithRefs(section, refs));
     }
   });
+
+  // Parts whose only references were dropped are removed from the package, unless another section still references them.
+  const removedParts = [...droppedRefs.keys()].filter((path) => !keptPaths.has(path)).sort();
+  const removedRelIds = new Set([...droppedRefs.entries()].filter(([path]) => removedParts.includes(path)).map(([, rid]) => rid));
 
   // Body items in order: every block, and the section break on the last block of each non-final section.
   const sectionBreaks = sectPrOut.slice(0, -1);
@@ -1066,7 +1240,8 @@ export async function spliceDocx(
   }
   // Relationships of the document part: every generated relationship is appended to the base part.
   const generatedRelXml = writer.documentRels.inner();
-  const relsXml = generatedRelXml ? addRelationshipsFrom(baseRelsXml, generatedRelXml) : undefined;
+  const relsXml =
+    generatedRelXml || removedRelIds.size > 0 ? addRelationshipsFrom(removeRelationships(baseRelsXml, removedRelIds), generatedRelXml) : undefined;
 
   const contentOverrides: Array<[string, string]> = [];
   const contentDefaults: Array<[string, string]> = [];
@@ -1086,7 +1261,7 @@ export async function spliceDocx(
   }
   const contentTypesXml = files['[Content_Types].xml'] ? textOf(files['[Content_Types].xml']) : undefined;
   const contentOut = contentTypesXml
-    ? addContentTypes(contentTypesXml, contentOverrides, contentDefaults)
+    ? addContentTypes(removeOverrides(contentTypesXml, removedParts), contentOverrides, contentDefaults)
     : undefined;
 
   const changed =
@@ -1099,6 +1274,7 @@ export async function spliceDocx(
     partEdits.size > 0 ||
     partRelsEdits.size > 0 ||
     newHeaderParts.length > 0 ||
+    removedParts.length > 0 ||
     writer.mediaParts.length > 0 ||
     passthrough.length > 0 ||
     (contentOut !== undefined && contentOut !== contentTypesXml);
@@ -1107,6 +1283,10 @@ export async function spliceDocx(
   if (!changed) return { bytes: basePackage.slice(), report, summary };
 
   const entries: Record<string, Uint8Array> = { ...files };
+  for (const path of removedParts) {
+    delete entries[path];
+    delete entries[relsPathOf(path)];
+  }
   entries[DOCUMENT_PART] = strToU8(newDoc);
   if (relsXml !== undefined) entries[DOCUMENT_RELS] = strToU8(relsXml);
   if (contentOut !== undefined) entries['[Content_Types].xml'] = strToU8(contentOut);
@@ -1139,6 +1319,25 @@ function addRelationshipsFrom(xml: string, inner: string): string {
   if (!inner) return xml;
   const close = xml.lastIndexOf('</Relationships>');
   return close < 0 ? xml : xml.slice(0, close) + inner + xml.slice(close);
+}
+
+/** Removes the `Relationship` elements with the given ids from a relationships part. */
+function removeRelationships(xml: string, ids: ReadonlySet<string>): string {
+  let out = xml;
+  for (const id of ids) {
+    const escaped = escapeRegExp(id);
+    out = out.replace(new RegExp(`<Relationship\\b[^>]*\\bId="${escaped}"[^>]*/>`), '');
+  }
+  return out;
+}
+
+/** Removes the content-type overrides of the given part paths (`word/header1.xml` and so on). */
+function removeOverrides(xml: string, paths: readonly string[]): string {
+  let out = xml;
+  for (const path of paths) {
+    out = out.replace(new RegExp(`<Override\\b[^>]*\\bPartName="/${escapeRegExp(path)}"[^>]*/>`), '');
+  }
+  return out;
 }
 
 /** Relationships part of a part, for example `word/_rels/header1.xml.rels`. */

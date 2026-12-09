@@ -89,3 +89,14 @@ describe('HTML parsing', () => {
     expect(getAttrs('  ')).toBe(false);
   });
 });
+
+describe('font size unit', () => {
+  it('renders the size in points and reads pasted px as points', async () => {
+    const { fontSizeMark, cssSizeToPt } = await import('../schema/marks/fontSize');
+    const spec = fontSizeMark.toDOM!({ attrs: { size: 14 } } as never, true) as [string, Record<string, string>];
+    expect(spec[1].style).toBe('font-size: 14pt;');
+    expect(cssSizeToPt('16px')).toBe(12);
+    expect(cssSizeToPt('11pt')).toBe(11);
+    expect(cssSizeToPt('1.2em')).toBeNull();
+  });
+});

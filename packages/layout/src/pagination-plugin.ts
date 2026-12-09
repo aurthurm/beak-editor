@@ -45,6 +45,11 @@ export interface BlockMeasure {
   lineBottomsPx?: number[];
   /** Document position where line `index` starts, or null when unknown. */
   linePos?: (index: number) => number | null;
+  /**
+   * Fewest lines that may stay on either side of a cut. Defaults to 2 with widow/orphan control and
+   * 1 without. Tables measured by rows set 1: Word splits a table after any row.
+   */
+  minLinesPerSide?: number;
 }
 
 /** Options for {@link createPaginationPlugin}. */
@@ -103,6 +108,11 @@ export function contentHeightPx(setup: IRSection['pageSetup']): number {
   return Math.max(contentPt, 1) * PX_PER_PT;
 }
 
+function isPageSetup(value: unknown): value is IRSection['pageSetup'] {
+  const setup = value as IRSection['pageSetup'] | null;
+  return !!setup && typeof setup.size?.heightTwips === 'number' && typeof setup.margins?.top === 'number';
+}
+
 /** Default block measurement: rendered height plus vertical margins. */
 function domBlockHeight(view: EditorView, _node: PMNode, pos: number): number {
   const dom = view.nodeDOM(pos);
@@ -113,51 +123,182 @@ function domBlockHeight(view: EditorView, _node: PMNode, pos: number): number {
   return rect.height + margin;
 }
 
-/** Counts the lines a text wraps to at `widthPt`, greedily by words. */
-function countWrappedLines(text: string, run: MeasureRun, sizePt: number, widthPt: number, measurer: Measurer): number {
+/**
+ * Character offsets where each line of a text starts when it is wrapped greedily by words at
+ * `widthPt`. The first entry is always 0. A word wider than the line breaks by character; its
+ * cut offsets are estimated from the word's width, so they are approximate.
+ */
+function wrapLineStarts(text: string, run: MeasureRun, sizePt: number, widthPt: number, measurer: Measurer): number[] {
   const spaceWidth = measurer.measureText(' ', run, sizePt);
-  let lines = 1;
+  const starts = [0];
   let width = 0;
-  for (const word of text.split(/\s+/)) {
-    if (word === '') continue;
+  for (const match of text.matchAll(/\S+/g)) {
+    const word = match[0];
+    const at = match.index ?? 0;
     const wordWidth = measurer.measureText(word, run, sizePt);
     if (wordWidth > widthPt) {
-      // A word wider than the line breaks by character; count the extra lines it needs.
-      if (width > 0) lines += 1;
-      lines += Math.floor(wordWidth / widthPt);
+      // A word wider than the line breaks by character: one line start per full line it needs.
+      if (width > 0) starts.push(at);
+      const extra = Math.floor(wordWidth / widthPt);
+      for (let index = 1; index <= extra; index += 1) {
+        starts.push(at + Math.round((index * word.length * widthPt) / wordWidth));
+      }
       width = wordWidth % widthPt;
       continue;
     }
     if (width > 0 && width + spaceWidth + wordWidth > widthPt) {
-      lines += 1;
+      starts.push(at);
       width = wordWidth;
     } else {
       width = width > 0 ? width + spaceWidth + wordWidth : wordWidth;
     }
   }
-  return lines;
+  return starts;
+}
+
+/**
+ * Document position of a character offset inside a textblock, or null when the offset is past
+ * the text. Positions are inside the text nodes, so a cut never lands in a mark or an atom.
+ */
+function textOffsetToPos(node: PMNode, pos: number, offset: number): number | null {
+  let seen = 0;
+  let found: number | null = null;
+  node.forEach((child, childOffset) => {
+    if (found !== null) return;
+    const length = child.textContent.length;
+    if (child.isText && offset < seen + length) {
+      found = pos + 1 + childOffset + (offset - seen);
+    } else if (!child.isText && offset === seen) {
+      found = pos + 1 + childOffset;
+    }
+    seen += length;
+  });
+  return found;
 }
 
 /**
  * Model measurement: text blocks are wrapped with the measurer at the page's content width and
- * charged one line height per line. Other blocks (tables, images) use the rendered height when
- * there is one, else a single line.
+ * charged one line height per line. Each line reports its estimated start position, so a
+ * paragraph can be cut between lines like in `'dom'` mode. Other blocks (tables, images) use
+ * the rendered height when there is one, else a single line.
  */
 function createModelMeasure(options: {
   measurer: Measurer;
   widthPt: number;
   font: string;
   sizePt: number;
-}): (view: EditorView, node: PMNode, pos: number) => number {
+}): (view: EditorView, node: PMNode, pos: number) => number | BlockMeasure {
   const run: MeasureRun = { font: options.font };
-  const lineHeightPt = options.measurer.lineHeightPt(options.sizePt, { line: 240, lineRule: 'auto' }, options.font);
+  const lineHeightPx =
+    options.measurer.lineHeightPt(options.sizePt, { line: 240, lineRule: 'auto' }, options.font) * PX_PER_PT;
   return (view, node, pos) => {
-    if (node.isTextblock) {
-      const lines = countWrappedLines(node.textContent, run, options.sizePt, options.widthPt, options.measurer);
-      return Math.max(lines, 1) * lineHeightPt * PX_PER_PT;
-    }
-    return domBlockHeight(view, node, pos) || lineHeightPt * PX_PER_PT;
+    if (!node.isTextblock) return domBlockHeight(view, node, pos) || lineHeightPx;
+    const starts = wrapLineStarts(node.textContent, run, options.sizePt, options.widthPt, options.measurer);
+    const lines = Math.max(starts.length, 1);
+    return {
+      heightPx: lines * lineHeightPx,
+      lineBottomsPx: Array.from({ length: lines }, (_value, index) => (index + 1) * lineHeightPx),
+      linePos: (index: number) => {
+        const offset = starts[index];
+        return index > 0 && offset !== undefined ? textOffsetToPos(node, pos, offset) : null;
+      },
+    };
   };
+}
+
+/** Keep properties read from a top-level block's node attrs (see {@link keepFlagsOf}). */
+interface KeepFlags {
+  keepNext: boolean;
+  keepLines: boolean;
+  widowControl: boolean;
+}
+
+/** No keep rules: blocks split at any line and never move for their neighbours. */
+const NO_KEEP: KeepFlags = { keepNext: false, keepLines: false, widowControl: false };
+
+/** Options for {@link computePageBreaks}. */
+export interface ComputeBreaksOptions {
+  /**
+   * Apply keep-with-next, keep-lines and widow/orphan control. Defaults to true. Without it,
+   * blocks split at any line and keep-with-next is ignored.
+   */
+  keepRules?: boolean;
+}
+
+/** A measured top-level block with its keep flags. */
+interface PlacedBlock {
+  node: PMNode;
+  offset: number;
+  block: BlockMeasure;
+  keep: KeepFlags;
+}
+
+/**
+ * Reads the keep properties of a top-level block from its node attrs. `keepNext` and
+ * `keepLines` are `true` only when set; `widowControl` is on unless set to `false`, which is the
+ * Word default. A heading keeps with the next block unless `keepNext` is set to `false`, as the
+ * built-in Heading styles do. Styles themselves are not read here.
+ */
+export function keepFlagsOf(node: PMNode): KeepFlags {
+  const attrs = node.attrs as Record<string, unknown>;
+  const styleId = typeof attrs.styleId === 'string' ? attrs.styleId : '';
+  const isHeading = node.type.name === 'heading' || /^heading\s?\d$/i.test(styleId);
+  const keepNext = attrs.keepNext == null ? isHeading : attrs.keepNext === true;
+  return {
+    keepNext,
+    keepLines: attrs.keepLines === true,
+    widowControl: attrs.widowControl !== false,
+  };
+}
+
+/** Height that a chain of keep-with-next blocks needs on one page, from the first block on. */
+function keepChainPx(blocks: PlacedBlock[], index: number): number {
+  let need = 0;
+  let current = index;
+  while (current < blocks.length) {
+    const item = blocks[current];
+    if (item.keep.keepNext && current + 1 < blocks.length) {
+      need += item.block.heightPx;
+      current += 1;
+      continue;
+    }
+    return need + firstChunkPx(item);
+  }
+  return need;
+}
+
+/** Smallest part of a block that may start a page: all of it when kept together, else two lines (widow/orphan). */
+function firstChunkPx(item: PlacedBlock): number {
+  const lines = item.block.lineBottomsPx;
+  if (item.keep.keepLines || !lines || lines.length < 2) return item.block.heightPx;
+  const count = Math.min(minLinesOf(item.block, item.keep.widowControl), lines.length);
+  return count >= lines.length ? item.block.heightPx : lines[count - 1];
+}
+
+/**
+ * Index of the first line that goes to the next page when lines `start..` of a block are placed
+ * after `used` px on the page, or -1 when no cut is allowed. At least one line must stay on the
+ * page and, with widow/orphan control, at least two lines on each side of the cut. At most
+ * `count - 1` lines are placed, so a cut block always keeps its last line on the next page.
+ */
+/** Fewest lines on each side of a cut for this block. */
+function minLinesOf(block: BlockMeasure, widowControl: boolean): number {
+  return Math.max(1, block.minLinesPerSide ?? (widowControl ? 2 : 1));
+}
+
+function splitIndex(block: BlockMeasure, start: number, used: number, limitPx: number, widowControl: boolean): number {
+  const lines = block.lineBottomsPx;
+  if (!lines || lines.length < 2 || !block.linePos) return -1;
+  const count = lines.length;
+  const base = start > 0 ? lines[start - 1] : 0;
+  let end = start;
+  while (end < count - 1 && used + (lines[end] - base) <= limitPx) end += 1;
+  let placed = end - start;
+  const min = minLinesOf(block, widowControl);
+  const remaining = count - start;
+  if (remaining - placed < min) placed = remaining - min;
+  if (placed < min) return -1;
+  return start + placed;
 }
 
 /**
@@ -168,6 +309,15 @@ function createModelMeasure(options: {
  * first line that does not fit, and the break is the position of that line. Otherwise breaks
  * fall only between blocks, as before.
  *
+ * A `pageBreak` or `sectionBreak` node ends its page, and a section break with its own
+ * `pageSetup` sets the content height of the pages after it.
+ *
+ * With `keepRules` (the default), line cuts follow widow/orphan control (two lines at the bottom
+ * and two at the top of a split paragraph, unless `widowControl` is `false`), `keepLines` blocks
+ * are never cut, and a `keepNext` block (headings by default) moves to the next page with the
+ * start of the following block when they would not fit together. Rules apply only where the
+ * measurement has lines or where a block has keep flags set.
+ *
  * @example
  * ```typescript
  * const breaks = computePageBreaks(view, 900, (v, node, pos) => node.nodeSize);
@@ -175,43 +325,81 @@ function createModelMeasure(options: {
  */
 export function computePageBreaks(
   view: EditorView,
-  limitPx: number,
-  measureBlock: (view: EditorView, node: PMNode, pos: number) => number | BlockMeasure
+  pageLimitPx: number,
+  measureBlock: (view: EditorView, node: PMNode, pos: number) => number | BlockMeasure,
+  options: ComputeBreaksOptions = {}
 ): number[] {
+  const keepRules = options.keepRules ?? true;
+  let limitPx = pageLimitPx;
+  const doc = view.state.doc;
+  const blocks: PlacedBlock[] = [];
+  doc.forEach((node, offset) => {
+    const measured = measureBlock(view, node, offset);
+    blocks.push({
+      node,
+      offset,
+      block: typeof measured === 'number' ? { heightPx: measured } : measured,
+      keep: keepRules ? keepFlagsOf(node) : NO_KEEP,
+    });
+  });
+
   const breaks: number[] = [];
   let used = 0;
-  view.state.doc.forEach((node, offset) => {
-    const measured = measureBlock(view, node, offset);
-    const block: BlockMeasure = typeof measured === 'number' ? { heightPx: measured } : measured;
-    const lines = block.lineBottomsPx ?? [];
+  // A page break or section break ends the page; a section break may also change the page size.
+  let forceNewPage = false;
+  blocks.forEach((item, index) => {
+    const { node, offset, block, keep } = item;
+    if (forceNewPage) {
+      forceNewPage = false;
+      if (used > 0) breaks.push(offset);
+      used = 0;
+    }
+    if (node.type.name === 'pageBreak' || node.type.name === 'sectionBreak') {
+      if (node.type.name === 'sectionBreak' && isPageSetup(node.attrs.pageSetup)) {
+        limitPx = contentHeightPx(node.attrs.pageSetup);
+      }
+      used += block.heightPx;
+      forceNewPage = true;
+      return;
+    }
     // The unplaced remainder of the block starts at line `start` (document position `cursor`).
     let start = 0;
     let cursor = offset;
     let remaining = block.heightPx;
-    for (;;) {
-      if (used > 0 && used + remaining > limitPx) {
-        const base = start > 0 ? lines[start - 1] : 0;
-        let split = -1;
-        for (let index = start + 1; index < lines.length; index += 1) {
-          if (used + (lines[index - 1] - base) <= limitPx) split = index;
-          else break;
-        }
-        const linePos = split >= 0 && block.linePos ? block.linePos(split) : null;
-        const pos = linePos === null ? null : outsideStartedBlocks(view.state.doc, linePos);
-        if (pos !== null && pos > cursor && pos < offset + node.nodeSize) {
-          breaks.push(pos);
-          remaining = block.heightPx - lines[split - 1];
-          start = split;
-          cursor = pos;
-          used = 0;
-          continue;
-        }
+
+    // keep-with-next: the block and the start of the next one must share a page. Move the block
+    // to a new page when they do not fit here but do fit on one.
+    if (keep.keepNext && used > 0 && index + 1 < blocks.length) {
+      const need = keepChainPx(blocks, index);
+      if (used + need > limitPx && need <= limitPx) {
         breaks.push(cursor);
-        used = remaining;
+        used = 0;
+      }
+    }
+
+    for (;;) {
+      if (used + remaining <= limitPx) {
+        used += remaining;
         break;
       }
-      used += remaining;
-      break;
+      const split = keep.keepLines ? -1 : splitIndex(block, start, used, limitPx, keep.widowControl);
+      const pos = split < 0 || !block.linePos ? null : block.linePos(split);
+      const at = pos === null ? null : outsideStartedBlocks(doc, pos);
+      if (at !== null && at > cursor && at < offset + node.nodeSize) {
+        breaks.push(at);
+        remaining = block.heightPx - (block.lineBottomsPx as number[])[split - 1];
+        start = split;
+        cursor = at;
+        used = 0;
+        continue;
+      }
+      // Cannot cut here. A block that starts a page and still does not fit overflows it, as before.
+      if (used === 0) {
+        used += remaining;
+        break;
+      }
+      breaks.push(cursor);
+      used = 0;
     }
   });
   return breaks;
@@ -318,6 +506,11 @@ export function createPaginationPlugin(options: PaginationPluginOptions = {}): P
     sizePt: options.modelSizePt ?? 11,
   });
 
+  // Keep rules (widow/orphan, keepLines, keepNext) apply to line-aware modes. Block mode has no
+  // lines to cut, so it keeps its historical between-block behaviour unless a measureBlock
+  // override is given.
+  const keepRules = mode !== 'block' || options.measureBlock !== undefined;
+
   const headersFor = (count: number): string[] => {
     const layout = options.getLayout?.();
     if (!layout) return [];
@@ -358,8 +551,9 @@ export function createPaginationPlugin(options: PaginationPluginOptions = {}): P
       decorations(state: EditorState) {
         const pluginState = paginationPluginKey.getState(state);
         if (!pluginState || pluginState.breaks.length === 0) return DecorationSet.empty;
-        const layout = options.getLayout?.();
-        const total = layout ? layout.pageCount : pluginState.pageCount;
+        // Label the pages the editor draws. The layout's count (print) can differ when the editor's
+        // rendered fonts differ from the measured ones, and "Page 5 of 4" would be wrong on screen.
+        const total = pluginState.pageCount;
         const decorations = pluginState.breaks.map((pos, index) => {
           const pageNumber = index + 2;
           const headerText = pluginState.headers[index] ?? '';
@@ -383,7 +577,7 @@ export function createPaginationPlugin(options: PaginationPluginOptions = {}): P
 
       const measureAndSchedule = () => {
         if (destroyed || editorView.isDestroyed) return;
-        const breaks = computePageBreaks(editorView, limitPx, measurementFor(editorView));
+        const breaks = computePageBreaks(editorView, limitPx, measurementFor(editorView), { keepRules });
         const pageCount = breaks.length + 1;
         const current = paginationPluginKey.getState(editorView.state);
         const same =

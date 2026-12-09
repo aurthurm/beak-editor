@@ -7,7 +7,15 @@ import { describe, expect, it } from 'vitest';
 import type { IROoxmlOrigin, IROoxmlRunOrigin } from '@amusendame/beakblock-ir';
 
 import { createFontResolver } from './formatting';
-import { mergeChildren, mergeParagraphProps, mergeRunProps, splitRoot, topLevelChildren, unexportedRunChildren } from './sourceMerge';
+import {
+  mergeChildren,
+  mergeParagraphProps,
+  mergeRunProps,
+  runPropsChanged,
+  splitRoot,
+  topLevelChildren,
+  unexportedRunChildren,
+} from './sourceMerge';
 import type { ParaProps, RunProps } from './types';
 
 const NO_EXTRA = { numPr: '', sectPr: '' };
@@ -62,6 +70,36 @@ describe('mergeChildren', () => {
   });
 });
 
+describe('run keys missing from the styles (origin version)', () => {
+  const rPr = '<w:rPr><w:highlight w:val="yellow"/><w:vertAlign w:val="superscript"/><w:rFonts w:ascii="Georgia"/></w:rPr>';
+  const props = { font: 'Georgia', highlight: 'yellow', vertAlign: 'superscript' } as RunProps;
+  const cleared = {} as RunProps;
+
+  it('keeps font, highlight and vertAlign when the origin has no version (written before they were modelled)', () => {
+    const origin = { ...runOrigin(rPr, props) };
+    expect(mergeRunProps(origin, cleared, createFontResolver())).toBe(rPr);
+    expect(runPropsChanged(origin, cleared)).toBe(false);
+  });
+
+  it('removes them when the origin is version 2 and the styles no longer hold them', () => {
+    const origin = { ...runOrigin(rPr, props), version: 2 };
+    expect(mergeRunProps(origin, cleared, createFontResolver())).toBe('');
+    expect(runPropsChanged(origin, cleared)).toBe(true);
+  });
+
+  it('still rewrites a legacy origin when a value is changed rather than cleared', () => {
+    const origin = runOrigin(rPr, props);
+    const merged = mergeRunProps(origin, { ...props, highlight: 'green' }, createFontResolver());
+    expect(merged).toContain('<w:highlight w:val="green"/>');
+    expect(merged).toContain('<w:vertAlign w:val="superscript"/>');
+  });
+
+  it('keeps bold removal behaviour for every origin version', () => {
+    const origin = runOrigin('<w:rPr><w:b/></w:rPr>', { bold: true });
+    expect(mergeRunProps(origin, {}, createFontResolver())).toBe('');
+  });
+});
+
 describe('mergeRunProps', () => {
   const rPr = '<w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="SimSun"/><w:u w:val="double"/><w:color w:val="FF0000" w:themeColor="accent1"/></w:rPr>';
   const base: RunProps = { font: 'Calibri', underline: true, color: '#FF0000' };
@@ -103,10 +141,10 @@ describe('mergeRunProps', () => {
   });
 
   it('removes a cleared font and highlight, and keeps them when only bold changes', () => {
-    const origin = runOrigin('<w:rPr><w:rFonts w:ascii="Calibri"/><w:highlight w:val="yellow"/></w:rPr>', {
+    const origin = { ...runOrigin('<w:rPr><w:rFonts w:ascii="Calibri"/><w:highlight w:val="yellow"/></w:rPr>', {
       font: 'Calibri',
       highlight: 'yellow',
-    });
+    }), version: 2 };
     expect(mergeRunProps(origin, { bold: true }, createFontResolver())).toBe('<w:rPr><w:b/></w:rPr>');
     expect(mergeRunProps(origin, { font: 'Calibri', highlight: 'yellow', bold: true }, createFontResolver())).toBe(
       '<w:rPr><w:rFonts w:ascii="Calibri"/><w:b/><w:highlight w:val="yellow"/></w:rPr>',
@@ -124,7 +162,7 @@ describe('mergeRunProps', () => {
   });
 
   it('writes a changed vertical alignment and removes it when cleared', () => {
-    const origin = runOrigin('<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>', { vertAlign: 'superscript' });
+    const origin = { ...runOrigin('<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>', { vertAlign: 'superscript' }), version: 2 };
     expect(mergeRunProps(origin, { vertAlign: 'subscript' }, createFontResolver())).toBe('<w:rPr><w:vertAlign w:val="subscript"/></w:rPr>');
     expect(mergeRunProps(origin, {}, createFontResolver())).toBe('');
   });

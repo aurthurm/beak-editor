@@ -88,15 +88,56 @@ export interface CommandSearchResult {
 /** Ribbon tab kinds. Contextual tabs only show when `getContextualTabs()` reports them. */
 export type RibbonContext = 'table' | 'picture' | 'chart' | 'controlledSection';
 
-/** Control kinds a ribbon item can render as. */
-export type RibbonItemKind = 'button' | 'toggle' | 'dropdown' | 'gallery' | 'color';
+/** Control kinds a ribbon command item can render as. */
+export type RibbonItemKind = 'button' | 'toggle' | 'dropdown' | 'gallery' | 'color' | 'select';
 
-/** A ribbon item referencing a command by id. Shells skip ids they do not know. */
-export interface RibbonItem {
+/** One choice in a ribbon select or colour palette. An empty `value` means "default" or "none". */
+export interface RibbonOption {
+  value: string;
+  label: string;
+}
+
+/** A ribbon item that runs a command with no value (buttons, toggles, galleries, dropdowns). */
+export interface RibbonCommandItem {
   command: string;
   size?: 'large' | 'small';
-  kind?: RibbonItemKind;
+  kind?: Exclude<RibbonItemKind, 'select'>;
+  /** Swatches shown by a `kind: 'color'` item. Defaults to the shared text colour palette. */
+  swatches?: readonly RibbonOption[];
+  /** Command run instead of `command` when the swatch with an empty value ("No colour") is chosen. */
+  clearCommand?: string;
 }
+
+/**
+ * A ribbon select (combobox). Choosing an option runs `command` with `{ [argKey]: value }`;
+ * choosing the empty-valued option runs `clearCommand` instead.
+ */
+export interface RibbonSelectItem {
+  kind: 'select';
+  /** Stable id for the control. Unique within the ribbon. */
+  id: string;
+  /** Accessible name, e.g. `Font family`. */
+  label: string;
+  /** Command run with the chosen value. */
+  command: string;
+  /** Argument key the chosen value is passed under, e.g. `family` or `size`. */
+  argKey: string;
+  /** Pass the value as a number (for example font sizes). Default false. */
+  numeric?: boolean;
+  /** Choices, in display order. Include `{ value: '', label: 'Default' }` when a clear command applies. */
+  options: readonly RibbonOption[];
+  /** Command run when the empty-valued option is chosen. */
+  clearCommand?: string;
+  /**
+   * Current value at the selection, read from the editor. `''` when the mark is absent
+   * (default), `null` when the selection holds several values (mixed), `undefined` to show the default.
+   */
+  getValue?(editor: BeakBlockEditor): string | null | undefined;
+  size?: 'large' | 'small';
+}
+
+/** A ribbon item: a command reference or a select. Shells skip command ids they do not know. */
+export type RibbonItem = RibbonCommandItem | RibbonSelectItem;
 
 /** A ribbon group. */
 export interface RibbonGroup {

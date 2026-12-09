@@ -74,6 +74,8 @@ export interface DomBlockLines {
   lineBottomsPx: number[];
   /** Document position where line `index` starts, or null when the browser cannot map it. */
   linePos: (index: number) => number | null;
+  /** Set to 1 for tables, whose "lines" are rows (Word splits a table after any row). */
+  minLinesPerSide?: number;
 }
 
 /** Measures blocks from rendered line boxes. */
@@ -138,7 +140,7 @@ export function createDomLineMeasurer(target: EditorView | HTMLElement): DomLine
       if (!root || typeof document === 'undefined') return false;
       return isLaidOut(root);
     },
-    measureBlock(view: EditorView, _node: PMNode, pos: number): DomBlockLines | null {
+    measureBlock(view: EditorView, node: PMNode, pos: number): DomBlockLines | null {
       const dom = view.nodeDOM(pos);
       if (!isElement(dom)) return null;
       const blockRect = dom.getBoundingClientRect();
@@ -153,6 +155,26 @@ export function createDomLineMeasurer(target: EditorView | HTMLElement): DomLine
       // Widgets above a line push it down; subtract their heights to get content positions.
       const shiftAbove = (top: number) =>
         widgets.filter((rect) => rect.top < top).reduce((sum, rect) => sum + rect.height, 0);
+      // A table is cut only between rows, so its "lines" are its top-level rows.
+      if (node?.type.spec.tableRole === 'table') {
+        const rows: { pos: number; bottom: number; top: number }[] = [];
+        node.forEach((child, childOffset) => {
+          if (child.type.spec.tableRole !== 'row') return;
+          const rowPos = pos + 1 + childOffset;
+          const rowDom = view.nodeDOM(rowPos);
+          if (!isElement(rowDom)) return;
+          const rect = rowDom.getBoundingClientRect();
+          if (rect.height > 0) rows.push({ pos: rowPos, top: rect.top, bottom: rect.bottom });
+        });
+        if (rows.length > 0) {
+          return {
+            heightPx,
+            lineBottomsPx: rows.map((row) => row.bottom - shiftAbove(row.top) - blockRect.top),
+            linePos: (index) => rows[index]?.pos ?? null,
+            minLinesPerSide: 1,
+          };
+        }
+      }
       const lines = groupLineBoxes(textRects(dom));
       const lineBottomsPx = lines.map((line) => line.bottom - shiftAbove(line.top) - blockRect.top);
       const linePos = (index: number): number | null => {

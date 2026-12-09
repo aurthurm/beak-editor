@@ -13,7 +13,7 @@
  * @module
  */
 
-import type { IROoxmlOrigin, IROoxmlRunOrigin } from '@amusendame/beakblock-ir';
+import { runKeyModelledAt, type IROoxmlOrigin, type IROoxmlRunOrigin } from '@amusendame/beakblock-ir';
 
 import type { FontResolver } from './formatting';
 import { paragraphPropsInner, runPropsInner } from './formatting';
@@ -347,12 +347,31 @@ const RUN_GROUPS: ReadonlyArray<{ keys: readonly string[]; names: readonly strin
 ];
 
 /**
+ * `true` when a run prop that is missing from the block styles counts as removed. Keys the editor modelled
+ * only from origin version 2 (font, highlight, vertical alignment) are removed only when the origin says they
+ * were editable at import; older origins keep their original value, since the editor never held it.
+ */
+function clearedWhenMissing(origin: IROoxmlRunOrigin, key: string): boolean {
+  return runKeyModelledAt(origin, key);
+}
+
+/**
  * Run props the editor cannot express (it has no character style field). A missing value is not read
  * as "removed" for these, so they are rewritten only when they hold a value. Font, highlight and
  * vertical alignment are editable (fontFamily, highlight, superscript and subscript marks), so a
  * missing value there is a real removal.
  */
 const NOT_EDITABLE_RUN_KEYS: ReadonlySet<string> = new Set(['styleId']);
+
+/** Whether one run prop differs from its imported value, with the missing-value rules of {@link clearedWhenMissing}. */
+function runKeyEdited(origin: IROoxmlRunOrigin, key: string, current: Record<string, unknown>, snapshot: Record<string, unknown>): boolean {
+  if (sameValue(current[key], snapshot[key])) return false;
+  if (current[key] === undefined) {
+    if (NOT_EDITABLE_RUN_KEYS.has(key)) return false;
+    if (!clearedWhenMissing(origin, key)) return false;
+  }
+  return true;
+}
 
 /**
  * Updates an original `w:rFonts`. The new name goes to `w:ascii` and `w:hAnsi`; `w:cs` and
@@ -405,8 +424,7 @@ export function mergeRunProps(origin: IROoxmlRunOrigin, props: RunProps, fonts: 
   const snapshot = origin.props as Record<string, unknown>;
   const current = props as Record<string, unknown>;
   const changes: ChildChange[] = [];
-  const edited = (key: string): boolean =>
-    !sameValue(current[key], snapshot[key]) && !(NOT_EDITABLE_RUN_KEYS.has(key) && current[key] === undefined);
+  const edited = (key: string): boolean => runKeyEdited(origin, key, current, snapshot);
 
   for (const group of RUN_GROUPS) {
     if (!group.keys.some(edited)) continue;
@@ -473,8 +491,7 @@ function sameParaValue(key: string, a: unknown, b: unknown): boolean {
 export function runPropsChanged(origin: IROoxmlRunOrigin, props: RunProps): boolean {
   const snapshot = origin.props as Record<string, unknown>;
   const current = props as Record<string, unknown>;
-  const edited = (key: string): boolean =>
-    !sameValue(current[key], snapshot[key]) && !(NOT_EDITABLE_RUN_KEYS.has(key) && current[key] === undefined);
+  const edited = (key: string): boolean => runKeyEdited(origin, key, current, snapshot);
   return RUN_GROUPS.some((group) => group.keys.some(edited)) || edited('font');
 }
 

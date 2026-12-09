@@ -88,20 +88,104 @@ export function imageSignature(image: IRImageBlock): string {
   return `image:${image.src.length}:${fnv1a(image.src)}:${stableStringify([round(image.widthPt), round(image.heightPt), image.alt])}`;
 }
 
+/** Characters a paragraph item contributes to its plain text (the `text` recorded by the importer). */
+function textLengthOf(item: IRInline): number {
+  if (item.type === 'run') return item.text.length;
+  if (item.type === 'field') return item.cachedText.length;
+  if (item.type === 'break' && item.kind === 'line') return 1;
+  return 0;
+}
+
+const isPageBreak = (item: IRInline): boolean => item.type === 'break' && item.kind === 'page';
+
 /**
- * Structure of a paragraph's inline content without its text or character props: run link and revision
- * marks, fields, breaks, images and other inline items. Stored on paragraph origins so that export can
- * tell when an edit added or removed a link, a revision or a field, even though the text is unchanged.
+ * Plain-text offsets at which the paragraph's inline content has a page break, in the same units as the
+ * origin `text`. Recorded at import as `IROoxmlOrigin.breaks`.
  *
  * @example
  * ```typescript
- * paragraphStructureSignature(block.runs) === origin.signature;
+ * pageBreakOffsets([{ type: 'run', text: 'Intro', props: {} }, { type: 'break', kind: 'page' }]); // [5]
+ * ```
+ */
+export function pageBreakOffsets(runs: readonly IRInline[]): number[] {
+  const offsets: number[] = [];
+  let at = 0;
+  for (const item of runs) {
+    if (isPageBreak(item)) offsets.push(at);
+    else at += textLengthOf(item);
+  }
+  return offsets;
+}
+
+/**
+ * The paragraph's runs with the page breaks recorded in its origin put back. The editor has no inline page
+ * break, so a paragraph that held one comes back without it; export calls this before it compares or writes
+ * the paragraph. Nothing is added when the runs already hold a page break. Runs are split where a break falls
+ * inside their text; the split pieces keep the run's props.
+ *
+ * @example
+ * ```typescript
+ * carryPageBreaks(block.runs, origin.breaks); // the runs with the original break back in place
+ * ```
+ */
+export function carryPageBreaks(runs: readonly IRInline[], offsets: readonly number[] | undefined): IRInline[] {
+  if (!offsets || offsets.length === 0 || runs.some(isPageBreak)) return [...runs];
+  const pending = [...offsets].sort((a, b) => a - b);
+  const out: IRInline[] = [];
+  let at = 0;
+  const breaksUpTo = (limit: number): void => {
+    while (pending.length > 0 && pending[0] <= limit) {
+      out.push({ type: 'break', kind: 'page' });
+      pending.shift();
+    }
+  };
+  for (const item of runs) {
+    if (item.type !== 'run') {
+      breaksUpTo(at);
+      out.push(item);
+      at += textLengthOf(item);
+      continue;
+    }
+    if (item.text.length === 0) {
+      out.push(item);
+      continue;
+    }
+    let rest = item.text;
+    let cursor = at;
+    while (rest.length > 0) {
+      breaksUpTo(cursor);
+      const distance = pending.length > 0 ? pending[0] - cursor : Number.POSITIVE_INFINITY;
+      if (distance > 0 && distance < rest.length) {
+        out.push({ ...item, text: rest.slice(0, distance) });
+        rest = rest.slice(distance);
+        cursor += distance;
+      } else {
+        out.push({ ...item, text: rest });
+        cursor += rest.length;
+        rest = '';
+      }
+    }
+    at = cursor;
+  }
+  breaksUpTo(Number.POSITIVE_INFINITY);
+  return out;
+}
+
+/**
+ * Structure of a paragraph's inline content without its text or character props: run link and revision
+ * marks, fields, breaks (page breaks with their text offset), images and other inline items. Stored on
+ * paragraph origins so that export can tell when an edit added or removed a link, a revision, a field or a
+ * page break, even though the text is unchanged.
+ *
+ * @example
+ * ```typescript
+ * paragraphStructureSignature(carryPageBreaks(block.runs, origin.breaks)) === origin.signature;
  * ```
  */
 export function paragraphStructureSignature(runs: IRInline[]): string {
-  // Page breaks are left out: the editor has no page break inline, so they are not editable structure.
-  // A paragraph that holds one keeps its original bytes when it is otherwise unchanged.
-  const shape = runs.filter((item) => !(item.type === 'break' && item.kind === 'page')).map((item) => {
+  const breakAt = pageBreakOffsets(runs);
+  let nextBreak = 0;
+  const shape = runs.map((item) => {
     switch (item.type) {
       case 'run':
         return { t: 'run', link: item.link, revision: item.revision };
@@ -109,7 +193,9 @@ export function paragraphStructureSignature(runs: IRInline[]): string {
         // The editor writes the cached text as the fallback on every round trip; that is not an edit.
         return { t: 'field', fieldType: item.fieldType, instr: item.instr, name: item.name, format: item.format, fallback: item.fallback ?? (item.cachedText || undefined) };
       case 'break':
-        return { t: 'break', kind: item.kind };
+        if (item.kind !== 'page') return { t: 'break', kind: item.kind };
+        nextBreak += 1;
+        return { t: 'break', kind: 'page', at: breakAt[nextBreak - 1] };
       case 'image':
         return { t: 'image', signature: imageSignature({ type: 'image', src: item.src, widthPt: item.widthPt, heightPt: item.heightPt, alt: item.alt }) };
       case 'footnoteRef':
@@ -179,8 +265,9 @@ export function tableHeadSignatures(table: IRTable): TableHeadSignatures {
 }
 
 /**
- * Head of a content control: its tag. The editor keeps the tag but not the alias or the lock, so splice export
- * compares only the tag and takes the other properties from the base `w:sdtPr`.
+ * Head of a content control as recorded at import: its tag. Splice export no longer relies on it to decide
+ * whether `w:sdtPr` changed: it compares the tag, alias and lock directly and merges them into the base
+ * `w:sdtPr`, whose other children keep their bytes.
  */
 export function sdtHeadSignature(block: { tag: string }): string {
   return stableStringify({ tag: block.tag });

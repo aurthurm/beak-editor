@@ -38,18 +38,19 @@ function viewOf(doc: PMNode): EditorView {
 
 describe('computePageBreaks with line positions', () => {
   it('cuts a paragraph that crosses the page at the first line that does not fit', () => {
-    // Block 0: one 500px block. Block 1: three 100px lines (300px), starting at 500px.
+    // Block 0: one 500px block. Block 1: four 100px lines (400px), starting at 500px.
     const doc = paragraphs(2, (index) => (index === 0 ? 'first' : 'second'));
     const secondOffset = doc.child(0).nodeSize;
     const measure = (_view: EditorView, _node: PMNode, pos: number) => {
       if (pos === 0) return 500;
       return {
-        heightPx: 300,
-        lineBottomsPx: [100, 200, 300],
+        heightPx: 400,
+        lineBottomsPx: [100, 200, 300, 400],
         linePos: (index: number) => pos + 1 + index,
       };
     };
     // limit 700: lines 0 and 1 of block 1 fit after 500px (600 and 700); line 2 starts page 2.
+    // Two lines remain on each page, so widow/orphan control allows the cut.
     const breaks = computePageBreaks(viewOf(doc), 700, measure);
     expect(breaks).toEqual([secondOffset + 1 + 2]);
   });
@@ -60,11 +61,16 @@ describe('computePageBreaks with line positions', () => {
     const measure = (_view: EditorView, _node: PMNode, pos: number) =>
       pos === 0
         ? { heightPx: 500 }
-        : { heightPx: 300, lineBottomsPx: [100, 200, 300], linePos: (index: number) => pos + 1 + index };
-    // 150px remain after block 0: line 0 (100px) fits, line 1 does not, so the break is line 1.
-    expect(computePageBreaks(viewOf(doc), 650, measure)).toEqual([secondOffset + 2]);
+        : { heightPx: 400, lineBottomsPx: [100, 200, 300, 400], linePos: (index: number) => pos + 1 + index };
+    // 150px remain after block 0: line 0 (100px) fits, line 1 does not. Leaving one line alone
+    // at the top of the next page breaks widow/orphan control, so the whole block moves.
+    expect(computePageBreaks(viewOf(doc), 650, measure)).toEqual([secondOffset]);
     // With no room for even one line, the block moves as a whole.
     expect(computePageBreaks(viewOf(doc), 550, measure)).toEqual([secondOffset]);
+    // 250px remain: two lines fit and two follow, so the cut is at line 2.
+    expect(computePageBreaks(viewOf(doc), 750, measure)).toEqual([secondOffset + 1 + 2]);
+    // Turning widow control off restores the one-line cut.
+    expect(computePageBreaks(viewOf(doc), 650, measure, { keepRules: false })).toEqual([secondOffset + 2]);
   });
 
   it('keeps the numeric block measurement behaviour', () => {

@@ -221,6 +221,12 @@ function reverseSdt(sdt: IRSdt): Block {
   const props: Record<string, unknown> = cloneValue(source?.props ?? {});
   if (source?.ooxml) props[OOXML_PROP] = cloneValue(source.ooxml);
   props.sectionId = sdt.tag;
+  // Alias and lock travel as the `title` and `lock` props that fromDocument reads back, so that splice export
+  // can compare them with the base `w:sdtPr`.
+  if (sdt.alias !== undefined) props.title = sdt.alias;
+  else delete props.title;
+  if (sdt.lock !== undefined) props.lock = sdt.lock;
+  else delete props.lock;
   const out: Block = {
     id: source?.blockId || createId('blk'),
     type: source?.blockType ?? 'controlledSection',

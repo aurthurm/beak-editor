@@ -8,7 +8,14 @@
  * @module
  */
 
-import { blockSignature, paragraphStructureSignature, sdtHeadSignature, tableHeadSignatures } from '@amusendame/beakblock-ir';
+import {
+  OOXML_ORIGIN_VERSION,
+  blockSignature,
+  pageBreakOffsets,
+  paragraphStructureSignature,
+  sdtHeadSignature,
+  tableHeadSignatures,
+} from '@amusendame/beakblock-ir';
 import type {
   IRBlock,
   IRField,
@@ -675,6 +682,7 @@ function paragraphOrigin(
 ): IROoxmlOrigin {
   const origin: IROoxmlOrigin = {
     part: ctx.partPath,
+    version: OOXML_ORIGIN_VERSION,
     paraProps: JSON.parse(JSON.stringify(props)) as ParaProps,
     text: runs.map(textOfInline).join(''),
     packageHash: ctx.shared.packageHash,
@@ -697,7 +705,7 @@ function paragraphOrigin(
           last.end = end;
           last.text = `${last.text ?? ''}${piece.text}`;
         } else {
-          const entry: IROoxmlRunOrigin = { start: at, end, props: piece.props, text: piece.text };
+          const entry: IROoxmlRunOrigin = { version: OOXML_ORIGIN_VERSION, start: at, end, props: piece.props, text: piece.text };
           if (piece.rPr !== undefined) entry.rPr = piece.rPr;
           list.push(entry);
         }
@@ -707,6 +715,8 @@ function paragraphOrigin(
     pos += textOfInline(item).length;
   }
   if (list.length > 0) origin.runs = list;
+  const breaks = pageBreakOffsets(runs);
+  if (breaks.length > 0) origin.breaks = breaks;
   return origin;
 }
 

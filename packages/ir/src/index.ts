@@ -50,7 +50,7 @@ export type {
   IRTableLook,
   IRTableRow,
 } from './types';
-export { IR_VERSION, MAX_NUMBERING_LEVEL, OOXML_PROP } from './types';
+export { IR_VERSION, MAX_NUMBERING_LEVEL, OOXML_ORIGIN_VERSION, OOXML_PROP, runKeyModelledAt } from './types';
 export type { IRWarning } from './types';
 
 export { fieldInstruction } from './fieldInstr';
@@ -63,7 +63,9 @@ export type { IRToDocumentOptions } from './toDocument';
 
 export {
   blockSignature,
+  carryPageBreaks,
   hashPackage,
+  pageBreakOffsets,
   imageSignature,
   paragraphStructureSignature,
   stableStringify,

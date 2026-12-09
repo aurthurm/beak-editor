@@ -169,7 +169,7 @@ URLs are dropped; only https and raster data URIs are kept). Options: `title`, `
 
 ### Pagination plugin
 
-`createPaginationPlugin({ getLayout?, pageSetup?, pageGapPx?, showHeaders?, measure?, measurer?, modelFont?, modelSizePt?, measureBlock? })`
+`createPaginationPlugin({ getLayout?, pageSetup?, pageGapPx?, showHeaders?, measure?, measurer?, modelFont?, modelSizePt?, measureBlock?, injectStyles? })`
 accumulates block heights against the content height of `pageSetup` and draws a boundary widget
 (`Page X of Y`, gap, next page's header) before each break. Its transactions carry metadata only;
 tests assert that the document object and JSON are unchanged.
@@ -180,14 +180,34 @@ How heights are measured (`measure`):
   The measurer is not used. This is the historical behaviour.
 - `'model'`: text is wrapped with `measurer` at the page's content width and charged one line height
   per line (`modelFont`, default Carlito; `modelSizePt`, default 11). Block margins are not modelled.
-  Deterministic, and it works without a DOM.
+  Each estimated line has a start position, so a paragraph is cut between lines as in `'dom'`; the cut
+  points come from the wrap estimate, so they are approximate. Deterministic, and it works without a DOM.
 - `'dom'`: the rendered line boxes of each paragraph (`createDomLineMeasurer`). A paragraph that
   crosses a page is cut at the first line that does not fit. Page-break widgets are excluded from the
   measurement, so the plugin's own decorations do not change the result. Without layout (jsdom, a hidden
   editor) it falls back to `'model'`. It re-measures on window resize and when `document.fonts` loads.
 
-`measureBlock` overrides the mode for tests or custom layouts. `computePageBreaks(view, limitPx, measure)`
-is exported for the same logic.
+Keep rules apply in `'dom'` and `'model'` modes (and to a `measureBlock` override), using the same rules
+as the layout engine:
+
+- Widow and orphan control: a paragraph cut across pages keeps at least two lines on each page. It is on
+  unless the node's `widowControl` attr is `false`.
+- `keepLines` (node attr `true`): the paragraph is never cut. It moves to the next page whole.
+- `keepNext` (node attr `true`): the block moves to the next page with the start of the following block
+  when the two do not fit on this page but fit on one. Headings keep with next unless `keepNext` is `false`
+  (a `heading` node, or a paragraph whose `styleId` is `Heading1` to `Heading9`). Style-level `keepNext`
+  is not visible to the plugin; it reads node attrs only.
+
+Block mode has no lines to cut, so it applies none of these rules and is unchanged.
+
+`measureBlock` overrides the mode for tests or custom layouts. `computePageBreaks(view, limitPx, measure, { keepRules? })`
+is exported for the same logic. `keepRules` defaults to true; pass `false` to cut at any line and ignore keep flags.
+`keepFlagsOf(node)` returns the keep flags the plugin reads from a node.
+
+The print HTML sets each paragraph's `line-height` from the same rule as the layout: the largest text-run
+size on the paragraph (the paragraph style size when there is no text), so a 10pt style with 11pt runs gets
+the 11pt line. Split paragraphs carry the same `line-height`. A paragraph that mixes sizes gets one value,
+so it can differ from the layout by a fraction of a line.
 
 ### Loading fonts
 
@@ -208,6 +228,24 @@ const plugin = createPaginationPlugin({ measure: 'dom', measurer, pageSetup });
 The same `measurer` should be passed to `layoutDocument` and `renderPrintHTML` so that the editor, the layout
 and print use one set of metrics.
 
+### Comparing measurers (fingerprint)
+
+`measurerFingerprint(measurer, samples?)` measures a fixed sample set (`MEASURER_FINGERPRINT_SAMPLES`: the
+bundled families, their Office aliases, bold and italic faces, a family that is not bundled, and an empty
+string) and returns, per sample, the width in points and the single-line height. Run it on the browser and
+on the server with the same font bytes and compare the two lists with a tolerance (about 0.01 pt): the numbers
+come from floating-point sums, so exact equality is not guaranteed across engines.
+
+```ts
+const server = await loadFontMeasurer({ fonts: { Carlito: carlitoBytes } });
+const browser = await loadFontMeasurer({ fonts: { Carlito: '/fonts/Carlito-Regular.ttf' } });
+const a = measurerFingerprint(server);
+const b = measurerFingerprint(browser);
+const mismatches = a.filter((entry, i) => Math.abs(entry.widthPt - b[i].widthPt) > 0.01);
+```
+
+Changing the sample set changes every fingerprint, so compare only fingerprints made from the same set.
+
 ## Known gaps
 
 - Floating objects, text wrapping around images, and anchored shapes are not laid out.
@@ -224,6 +262,10 @@ and print use one set of metrics.
 - Passthrough blocks are a fixed 24pt height with their preview text.
 - Header and footer fragments are measured with placeholders, so their heights do not change per page.
 - The heuristic metrics are approximations; fidelity against the server rendition is the job of the CI page-count check.
+- Pagination keep rules are not applied in `'block'` mode, and the plugin does not read style-level `keepNext`,
+  `keepLines` or `widowControl` (only node attrs). The layout engine does read them through styles.
+- `'model'` cut points are estimated from the wrap, not from rendered lines, so they can land a word away from
+  where the browser breaks.
 - `createFontMeasurer` does not apply kerning, and its line factors are not yet calibrated against Word (see above).
   The editor and print output use it only when the app passes `measurer` (see "Loading fonts"); the
   default stays the heuristic.
@@ -250,7 +292,10 @@ widow and orphan, page breaks, tables, sections, fields, header variants), `incr
 `plugin.test.ts` (plugin non-mutation with injected measurement), `fixtures.test.ts` (the shared rich
 SOP fixture), `perf.test.ts`, `fontProgram.test.ts` and `fontMeasurer.test.ts` (synthetic SFNT fonts built in
 `src/__fixtures__/sfnt.ts`, so no font files or network are needed), and `fontMeasurer.fonts.test.ts`, which checks
-the fetched files and is skipped when `fonts/` is empty.
+the fetched files and is skipped when `fonts/` is empty. `pagination-keep.test.ts` covers widow/orphan,
+keepLines, keepNext and model-mode cuts. `fingerprint.test.ts` covers `measurerFingerprint`. `fontParity.test.ts`
+compares bytes, mocked-fetch URLs and `createFontMeasurer` (same fingerprint, same line breaks and page count)
+and checks that print line heights match the layout. It is skipped when `fonts/` is empty.
 
 `fixtures.test.ts` imports `@amusendame/beakblock-schema` by relative path because this package does
 not declare it as a dependency. Declaring it as a devDependency would remove the relative import.

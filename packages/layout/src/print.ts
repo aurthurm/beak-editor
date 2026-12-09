@@ -188,6 +188,22 @@ function imageHtml(image: IRImageBlock | Extract<IRInline, { type: 'image' }>): 
   return `<img src="${escapeHtml(src)}" alt="${escapeHtml(image.alt ?? '')}" style="${escapeHtml(size)};max-width:100%"/>`;
 }
 
+/**
+ * Line height of a paragraph's lines in the print HTML, in points. It matches the layout: a line
+ * is as tall as its largest text run (Word's rule), and the paragraph style's size applies when
+ * there is no text. The layout's line-by-line sizes are approximated by one value per paragraph,
+ * so a paragraph that mixes sizes can differ by a fraction of a line from the layout.
+ */
+function paragraphLineHeightPt(paragraph: IRParagraph, resolved: ReturnType<typeof resolveParagraph>, ctx: RenderContext): number {
+  let size: number | null = null;
+  for (const item of paragraph.runs) {
+    if (item.type !== 'run' || item.text.length === 0) continue;
+    const runSize = runStyleOf(item.props, resolved.base, ctx.doc).sizePt;
+    size = size === null ? runSize : Math.max(size, runSize);
+  }
+  return ctx.measurer.lineHeightPt(size ?? resolved.base.sizePt, resolved.spacing, resolved.base.font);
+}
+
 /** Renders a paragraph block as an element with its resolved paragraph style. */
 function paragraphHtml(paragraph: IRParagraph, path: string, ctx: RenderContext): string {
   const resolved = resolveParagraph(paragraph, ctx.doc);
@@ -199,7 +215,7 @@ function paragraphHtml(paragraph: IRParagraph, path: string, ctx: RenderContext)
     `text-indent:${pt(resolved.firstLinePt - resolved.hangingPt)}pt`,
     `font-family:${fontFamilyCss(resolved.base.font)}`,
     `font-size:${pt(resolved.base.sizePt)}pt`,
-    `line-height:${pt(ctx.measurer.lineHeightPt(resolved.base.sizePt, resolved.spacing, resolved.base.font))}pt`,
+    `line-height:${pt(paragraphLineHeightPt(paragraph, resolved, ctx))}pt`,
     `white-space:normal`,
   ];
   const inner = runsHtml(paragraph.runs, path, ctx, resolved.base);
@@ -216,6 +232,7 @@ function paragraphSliceHtml(fragment: LayoutFragment, paragraph: IRParagraph, ct
     `padding-left:${pt(resolved.leftPt)}pt`,
     `font-family:${fontFamilyCss(resolved.base.font)}`,
     `font-size:${pt(resolved.base.sizePt)}pt`,
+    `line-height:${pt(paragraphLineHeightPt(paragraph, resolved, ctx))}pt`,
     `text-align:${alignOf(paragraph.props.align)}`,
   ];
   return `<p class="bb-p" style="${styleAttr(css)}">${body}</p>`;

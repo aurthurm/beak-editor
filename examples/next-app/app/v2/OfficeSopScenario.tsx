@@ -11,6 +11,7 @@ import {
   createPaginationPlugin,
   layoutDocument,
   loadFontMeasurer,
+  measurerFingerprint,
   renderPrintHTML,
   type LayoutResult,
   type Measurer,
@@ -133,6 +134,10 @@ function OfficeSopEditor({
     }).then((measurer) => {
       if (cancelled) return;
       fontMeasurerRef.current = measurer;
+      if (process.env.NODE_ENV !== 'production') {
+        // Development aid: compare with the server's measurerFingerprint (ADR-0006 parity check).
+        (window as unknown as { __beakMeasurerFingerprint?: unknown }).__beakMeasurerFingerprint = measurerFingerprint(measurer);
+      }
       setFonts({ measurer, families: Object.keys(FONT_FAMILIES).filter((family) => !failed.has(family)) });
     });
     return () => {

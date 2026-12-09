@@ -15,34 +15,30 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { BeakBlockEditor } from '@amusendame/beakblock-core';
 import {
+  RIBBON_COLOR_SWATCHES,
   createDefaultRibbon,
   formatShortcutHint,
   getContextualTabs,
+  resolveSelectOptions,
 } from '@amusendame/beakblock-commands';
 import type {
   CommandDefinition,
   CommandRegistry,
   RibbonDefinition,
   RibbonGroup,
+  RibbonCommandItem,
   RibbonItem,
+  RibbonSelectItem,
   RibbonTab,
 } from '@amusendame/beakblock-commands';
 import { OfficeIcon } from './icons';
 import { useEditorTick } from './editorUtils';
 import { joinClass } from './shared';
 
-/** Swatches offered by colour items (text colour and highlight). */
-export const RIBBON_COLOR_SWATCHES: { value: string; label: string }[] = [
-  { value: '', label: 'Automatic' },
-  { value: '#dc2626', label: 'Red' },
-  { value: '#ea580c', label: 'Orange' },
-  { value: '#ca8a04', label: 'Yellow' },
-  { value: '#16a34a', label: 'Green' },
-  { value: '#2563eb', label: 'Blue' },
-  { value: '#7c3aed', label: 'Purple' },
-  { value: '#db2777', label: 'Pink' },
-  { value: '#374151', label: 'Gray' },
-];
+export { RIBBON_COLOR_SWATCHES };
+
+/** Sentinel value for the disabled "Mixed" option shown when a selection holds several values. */
+const MIXED_VALUE = '__mixed__';
 
 /** Props for {@link Ribbon}. */
 export interface RibbonProps {
@@ -189,7 +185,7 @@ export function Ribbon({ registry, editor, ribbon, defaultTab = 'home', onTabCha
       case 'ArrowDown': {
         event.preventDefault();
         const panel = document.getElementById(`${baseId}-panel-${activeId}`);
-        panel?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+        panel?.querySelector<HTMLElement>('button:not([disabled]), select:not([disabled])')?.focus();
         break;
       }
       case 'Escape':
@@ -255,17 +251,28 @@ export function Ribbon({ registry, editor, ribbon, defaultTab = 'home', onTabCha
           {active.groups.map(({ group, items }) => (
             <div key={group.id} className="bb-office-ribbon-group" role="group" aria-label={group.label}>
               <div className="bb-office-ribbon-items">
-                {items.map(({ item, def }) => (
-                  <RibbonButton
-                    key={`${group.id}-${item.command}`}
-                    item={item}
-                    def={def}
-                    registry={registry}
-                    colorOpen={openColor === item.command}
-                    onToggleColor={() => setOpenColor(openColor === item.command ? null : item.command)}
-                    onRun={runCommand}
-                  />
-                ))}
+                {items.map(({ item, def }) =>
+                  item.kind === 'select' ? (
+                    <RibbonSelect
+                      key={`${group.id}-select-${item.id}`}
+                      item={item}
+                      enabled={registry.canExecute(def.id)}
+                      editor={editor}
+                      tick={tick}
+                      onRun={runCommand}
+                    />
+                  ) : (
+                    <RibbonButton
+                      key={`${group.id}-${item.command}`}
+                      item={item}
+                      def={def}
+                      registry={registry}
+                      colorOpen={openColor === item.command}
+                      onToggleColor={() => setOpenColor(openColor === item.command ? null : item.command)}
+                      onRun={runCommand}
+                    />
+                  )
+                )}
               </div>
               <div className="bb-office-ribbon-group-label">{group.label}</div>
             </div>
@@ -276,8 +283,61 @@ export function Ribbon({ registry, editor, ribbon, defaultTab = 'home', onTabCha
   );
 }
 
+interface RibbonSelectProps {
+  item: RibbonSelectItem;
+  enabled: boolean;
+  editor: BeakBlockEditor | null;
+  /** Editor transaction counter. Changing it re-reads the value under the caret. */
+  tick: number;
+  onRun: (id: string, args?: unknown) => void;
+}
+
+/**
+ * Native `<select>` for a ribbon select item. The value is read from the editor at the
+ * selection, so it follows the caret. Keyboard support comes from the platform control.
+ */
+function RibbonSelect({ item, enabled, editor, onRun }: RibbonSelectProps): React.ReactElement {
+  const current = editor && !editor.isDestroyed && item.getValue ? item.getValue(editor) : undefined;
+  const options = resolveSelectOptions(item.options, current);
+  const shown = current === null ? MIXED_VALUE : current ?? '';
+
+  const onChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
+    const next = event.target.value;
+    if (next === MIXED_VALUE) return;
+    if (next === '' && item.clearCommand) {
+      onRun(item.clearCommand);
+      return;
+    }
+    onRun(item.command, { [item.argKey]: item.numeric ? Number(next) : next });
+  };
+
+  return (
+    <select
+      className="bb-office-select"
+      aria-label={item.label}
+      title={item.label}
+      data-select-id={item.id}
+      data-command={item.command}
+      disabled={!enabled}
+      value={shown}
+      onChange={onChange}
+    >
+      {current === null && (
+        <option value={MIXED_VALUE} disabled>
+          Mixed
+        </option>
+      )}
+      {options.map((option) => (
+        <option key={option.value || 'default'} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 interface RibbonButtonProps {
-  item: RibbonItem;
+  item: RibbonCommandItem;
   def: CommandDefinition;
   registry: CommandRegistry;
   colorOpen: boolean;
@@ -295,15 +355,17 @@ function RibbonButton({ item, def, registry, colorOpen, onToggleColor, onRun }: 
   const iconSize = size === 'large' ? 24 : 16;
 
   if (kind === 'color') {
+    const swatches = item.swatches ?? RIBBON_COLOR_SWATCHES;
     return (
       <div className="bb-office-color-wrap">
         <button
           type="button"
           className={joinClass('bb-office-button', `bb-office-button-${size}`, 'bb-office-button-color')}
-          aria-label={title}
+          aria-label={def.label}
           aria-haspopup="true"
           aria-expanded={colorOpen}
           title={title}
+          data-command={def.id}
           disabled={!enabled}
           onMouseDown={(event) => event.preventDefault()}
           onClick={onToggleColor}
@@ -314,16 +376,20 @@ function RibbonButton({ item, def, registry, colorOpen, onToggleColor, onRun }: 
         </button>
         {colorOpen && (
           <div className="bb-office-color-popover" role="group" aria-label={`${def.label} colours`}>
-            {RIBBON_COLOR_SWATCHES.map((swatch) => (
+            {swatches.map((swatch) => (
               <button
-                key={swatch.value || 'auto'}
+                key={swatch.value || 'none'}
                 type="button"
                 className="bb-office-swatch"
                 title={swatch.label}
                 aria-label={swatch.label}
                 style={{ background: swatch.value || 'transparent' }}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onRun(def.id, { color: swatch.value })}
+                onClick={() =>
+                  swatch.value === '' && item.clearCommand
+                    ? onRun(item.clearCommand)
+                    : onRun(def.id, { color: swatch.value })
+                }
               >
                 {swatch.value ? '' : 'A'}
               </button>
