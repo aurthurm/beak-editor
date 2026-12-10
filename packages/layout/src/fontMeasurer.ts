@@ -2,7 +2,7 @@
  * Measurer backed by real font programs (ADR-6).
  *
  * Advance widths are the sum of each code point's advance in the font file, scaled by the
- * font size. Line heights are single spacing from the font's win metrics (see
+ * font size. Line heights are single spacing from the font's win metrics and external leading (see
  * {@link FontProgram.lineMetrics}), then the paragraph's line rule. Kerning is not applied:
  * Word applies pair kerning only when it is enabled for the text, so widths can differ by a
  * small amount for kerned pairs.
@@ -80,7 +80,7 @@ interface LoadedFamily {
   bold: FontProgram | null;
   italic: FontProgram | null;
   boldItalic: FontProgram | null;
-  /** Single-spacing factor (em): (win ascent + win descent) / unitsPerEm of the regular file. */
+  /** Single-spacing factor (em): (win ascent + win descent + external leading) / unitsPerEm of the regular file. */
   lineFactor: number;
 }
 

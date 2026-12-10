@@ -152,8 +152,8 @@ function basedOnXml(basedOn: string | null | undefined): string {
   return basedOn ? valEl('w:basedOn', basedOn) : '';
 }
 
-function paragraphStyleXml(style: ParagraphStyle, fonts: FontResolver): string {
-  const isDefault = style.id === 'Normal';
+function paragraphStyleXml(style: ParagraphStyle, fonts: FontResolver, defaultId = 'Normal'): string {
+  const isDefault = style.id === defaultId;
   const open = `<w:style w:type="paragraph"${isDefault ? ' w:default="1"' : ''} w:styleId="${escapeXml(style.id)}">`;
   const inner = [
     valEl('w:name', styleName(style)),
@@ -201,13 +201,13 @@ function tableStyleXml(style: TableStyle, fonts: FontResolver): string {
 
 /** Builds `word/styles.xml` from the IR style sheet. */
 export function stylesXml(styles: StyleSheet, fonts: FontResolver): string {
-  const normal = styles.paragraph.Normal;
+  const normal = styles.paragraph[styles.defaultParagraph ?? 'Normal'];
   const docDefaults =
     '<w:docDefaults>' +
     `<w:rPrDefault>${rPr(runPropsInner(normal?.runProps, fonts))}</w:rPrDefault>` +
     `<w:pPrDefault>${pPr(paragraphPropsInner(normal?.paraProps))}</w:pPrDefault>` +
     '</w:docDefaults>';
-  const paragraphs = Object.values(styles.paragraph).map((style) => paragraphStyleXml(style, fonts));
+  const paragraphs = Object.values(styles.paragraph).map((style) => paragraphStyleXml(style, fonts, styles.defaultParagraph));
   const paragraphNames = new Set(Object.values(styles.paragraph).map((style) => style.name));
   const characters = Object.values(styles.character).map((style) => {
     // Word keys style names; a character style may not share a paragraph style's name.

@@ -237,3 +237,97 @@ export function parseNumbering(root: Element | null, ctx: PartContext): Numberin
   }
   return out;
 }
+
+/** `w:spacing` attributes as written: only those present are set. */
+export interface PartialSpacing {
+  beforePt?: number;
+  afterPt?: number;
+  line?: number;
+  lineRule?: SpacingProps['lineRule'];
+}
+
+/** Reads the attributes a `w:pPr/w:spacing` sets, without filling the missing ones. */
+export function partialSpacing(pPr: Element | null | undefined): PartialSpacing {
+  const spacing = child(pPr, 'spacing');
+  const out: PartialSpacing = {};
+  if (!spacing) return out;
+  const before = wNum(spacing, 'before');
+  const after = wNum(spacing, 'after');
+  const line = wNum(spacing, 'line');
+  if (before !== undefined) out.beforePt = twipsToPt(before);
+  if (after !== undefined) out.afterPt = twipsToPt(after);
+  if (line !== undefined) {
+    const rule = wAttr(spacing, 'lineRule');
+    out.line = line;
+    out.lineRule = rule === 'exact' || rule === 'atLeast' ? rule : 'auto';
+  }
+  return out;
+}
+
+/**
+ * The spacing each level of `styles.xml` sets: document defaults, paragraph styles and table styles, each with
+ * the style it is based on. {@link resolveSpacing} stacks them in Word's order.
+ */
+export interface SpacingSources {
+  defaults: PartialSpacing;
+  defaultStyle?: string;
+  paragraph: Map<string, { basedOn?: string; own: PartialSpacing }>;
+  table: Map<string, { basedOn?: string; own: PartialSpacing }>;
+}
+
+export function spacingSources(root: Element | null): SpacingSources {
+  const sources: SpacingSources = { defaults: {}, paragraph: new Map(), table: new Map() };
+  if (!root) return sources;
+  sources.defaults = partialSpacing(child(child(child(root, 'docDefaults'), 'pPrDefault'), 'pPr'));
+  sources.defaultStyle = defaultParagraphStyleId(root);
+  for (const style of childrenNamed(root, 'style')) {
+    const id = wAttr(style, 'styleId');
+    const type = wAttr(style, 'type');
+    if (!id || (type !== 'paragraph' && type !== 'table')) continue;
+    const basedOn = wAttr(child(style, 'basedOn') ?? style, 'val') ?? undefined;
+    (type === 'paragraph' ? sources.paragraph : sources.table).set(id, { basedOn, own: partialSpacing(child(style, 'pPr')) });
+  }
+  return sources;
+}
+
+/** Spacing set along a style's `basedOn` chain, root style first. */
+function chainOf(map: SpacingSources['paragraph'], id: string | undefined): PartialSpacing[] {
+  const out: PartialSpacing[] = [];
+  const seen = new Set<string>();
+  let current = id;
+  while (current && !seen.has(current)) {
+    const entry = map.get(current);
+    if (!entry) break;
+    seen.add(current);
+    out.unshift(entry.own);
+    current = entry.basedOn;
+  }
+  return out;
+}
+
+/**
+ * Effective spacing of a paragraph, stacked as Word does: document defaults, then the table style (for a
+ * paragraph in a table), then the paragraph style chain, then direct formatting. Each attribute is taken from
+ * the last level that sets it.
+ */
+export function resolveSpacing(
+  sources: SpacingSources,
+  styleId: string | undefined,
+  tableStyleId: string | undefined,
+  direct: PartialSpacing,
+): SpacingProps {
+  const table = tableStyleId ? chainOf(sources.table, tableStyleId) : [];
+  const chain = chainOf(sources.paragraph, styleId ?? sources.defaultStyle);
+  const layers: PartialSpacing[] = [sources.defaults, ...table, ...chain];
+  layers.push(direct);
+  const out: SpacingProps = { beforePt: 0, afterPt: 0, line: 240, lineRule: 'auto' };
+  for (const layer of layers) {
+    if (layer.beforePt !== undefined) out.beforePt = layer.beforePt;
+    if (layer.afterPt !== undefined) out.afterPt = layer.afterPt;
+    if (layer.line !== undefined) {
+      out.line = layer.line;
+      out.lineRule = layer.lineRule ?? 'auto';
+    }
+  }
+  return out;
+}

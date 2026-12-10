@@ -6,10 +6,12 @@
  * bounds-checked, so a truncated or malformed file raises a {@link FontFormatError} instead
  * of producing wrong widths.
  *
- * Line height follows Word on Windows for single spacing: `usWinAscent + usWinDescent`, in
- * font units, divided by `unitsPerEm`. Word ignores the hhea and typo line gaps there, so
- * {@link FontProgram.lineMetrics} reports a line gap of 0. The typo and hhea values are kept
- * in {@link FontProgram.metrics} for diagnostics.
+ * Line height follows Word on Windows for single spacing: `usWinAscent + usWinDescent` plus GDI's
+ * external leading, in font units, divided by `unitsPerEm`. The external leading is the part of the
+ * hhea line gap that the win metrics do not already cover (`max(0, hhea lineGap - (winAscent +
+ * winDescent - (hhea ascender - hhea descender)))`), and {@link FontProgram.lineMetrics} reports it
+ * as the line gap: 0 for Calibri, about 0.04 em for Times New Roman (1.15 em in all, Word's 13.8pt
+ * at 12pt). The typo and raw hhea values are kept in {@link FontProgram.metrics}.
  *
  * @module
  */
@@ -239,7 +241,8 @@ function unicodeCmap(cmap: TableView, numGlyphs: number): CmapLookup {
  * ```typescript
  * const font = parseFontProgram(await readFile('Carlito-Regular.ttf'));
  * const widthUnits = font.advance('A'.codePointAt(0)!);
- * const lineHeightPt = (font.lineMetrics().ascent + font.lineMetrics().descent) / font.unitsPerEm * 11;
+ * const { ascent, descent, lineGap } = font.lineMetrics();
+ * const lineHeightPt = ((ascent + descent + lineGap) / font.unitsPerEm) * 11;
  * ```
  */
 export function parseFontProgram(bytes: Uint8Array): FontProgram {
@@ -296,10 +299,19 @@ export function parseFontProgram(bytes: Uint8Array): FontProgram {
   const cmap = requireTable(tables, bytes, 'cmap');
   const lookupGlyph = unicodeCmap(cmap, numGlyphs);
 
-  // Word on Windows: usWinAscent + usWinDescent. Fall back to hhea when OS/2 is absent or empty.
+  // Word on Windows: usWinAscent + usWinDescent plus GDI's external leading, the part of the hhea line gap
+  // that the win metrics do not already cover (Times New Roman: 1.15 em; Calibri: none, 1.22 em). Fall back
+  // to hhea when OS/2 is absent or empty.
   const singleLine: FontLineMetrics =
     winMetrics && winMetrics.ascent + winMetrics.descent > 0
-      ? winMetrics
+      ? {
+          ...winMetrics,
+          lineGap: Math.max(
+            0,
+            hheaMetrics.lineGap -
+              (winMetrics.ascent + winMetrics.descent - (hheaMetrics.ascent + hheaMetrics.descent)),
+          ),
+        }
       : { ascent: hheaMetrics.ascent, descent: hheaMetrics.descent, lineGap: 0 };
 
   const advanceOfGlyph = (glyph: number): number => {

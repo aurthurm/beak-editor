@@ -9,6 +9,7 @@ import type { IRBlock } from '@amusendame/beakblock-ir';
 import type { DomParserLike } from './dom';
 import { LOSS_CODES, type LossCode, type LossReport } from './losses';
 import type { NumberingDefinitions, StyleSheet } from './model';
+import type { SpacingSources } from './styles';
 
 /** Block type used for preserved OOXML (matches the `ooxmlPassthrough` block in the editor). */
 export const OOXML_PASSTHROUGH_TYPE = 'ooxmlPassthrough';
@@ -26,6 +27,8 @@ export interface SharedState {
   styles: StyleSheet;
   /** Id of the default paragraph style, for paragraphs without `w:pStyle`. */
   defaultParagraphStyle?: string;
+  /** Spacing set at each style level, for paragraph spacing resolution. */
+  spacing?: SpacingSources;
   numbering: NumberingDefinitions;
   /** Property children the editor does not model, by element name, reported once per document. */
   unmodelled: { run: Set<string>; paragraph: Set<string> };
@@ -51,6 +54,8 @@ export interface PartContext {
   rels: Map<string, Relationship>;
   /** Count of paragraphs seen in this part, used for loss locations. */
   paragraphIndex: number;
+  /** Style of the innermost table being read, whose paragraph props apply to its cell paragraphs. */
+  tableStyle?: string;
 }
 
 /** Records a loss with the default severity for its code. */

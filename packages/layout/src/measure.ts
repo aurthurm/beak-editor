@@ -59,6 +59,8 @@ interface FamilyMetrics {
 }
 
 const FAMILIES: Readonly<Record<string, FamilyMetrics>> = {
+  // Aptos (Office default since 2023): win ascent + descent 2500 of 2048 units; widths close to Arial.
+  Aptos: { kind: 'sans', scale: 1, lineFactor: 1.22 },
   Carlito: { kind: 'sans', scale: 0.9, lineFactor: 1.22 },
   Calibri: { kind: 'sans', scale: 0.9, lineFactor: 1.22 },
   'Liberation Sans': { kind: 'sans', scale: 1, lineFactor: 1.15 },

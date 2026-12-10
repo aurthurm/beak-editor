@@ -191,6 +191,11 @@ export interface StyleSheet {
   paragraph: Record<string, ParagraphStyle>;
   character: Record<string, CharacterStyle>;
   table: Record<string, TableStyle>;
+  /**
+   * Id of the style a paragraph without `styleId` uses. Absent means `Normal`. Imported documents set it
+   * when their default style has another id (WPS, localized Word).
+   */
+  defaultParagraph?: string;
 }
 
 /* -------------------------------------------------------------------------- */

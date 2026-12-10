@@ -73,7 +73,7 @@ body block 3; `s0/3/1` is child 1 of an sdt; `s0/3/r2c0.1` is block 1 in row 2, 
   Times New Roman to Liberation Serif, Courier New to Liberation Mono). Families not supplied go to
   `fallback` (default: the heuristic). Malformed fonts throw at creation, naming the family and variant.
 - `parseFontProgram(bytes)` reads one font file: `unitsPerEm`, `advance(codePoint)`, `glyphId(codePoint)`,
-  `lineMetrics()` (win ascent and descent, line gap 0) and `metrics` (hhea, OS/2 typo and win values,
+  `lineMetrics()` (win ascent and descent, with GDI's external leading as the line gap) and `metrics` (hhea, OS/2 typo and win values,
   and the USE_TYPO_METRICS flag). It throws `FontFormatError` on malformed input. It has no dependencies.
 
 #### Using the font measurer

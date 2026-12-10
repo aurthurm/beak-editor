@@ -104,7 +104,7 @@ function numberingLevelIndent(doc: IRDocument, numbering: ParaProps['numbering']
 /** Resolves a paragraph's properties against its style chain, numbering and defaults. */
 export function resolveParagraph(paragraph: IRParagraph, doc: IRDocument): ResolvedParagraph {
   const direct = paragraph.props;
-  const chain = styleChain(doc.styles, direct.styleId ?? 'Normal');
+  const chain = styleChain(doc.styles, direct.styleId ?? doc.styles.defaultParagraph ?? 'Normal');
   const styleParaProps: ParaProps = {};
   const styleRunProps: RunProps = {};
   for (let index = chain.length - 1; index >= 0; index -= 1) {

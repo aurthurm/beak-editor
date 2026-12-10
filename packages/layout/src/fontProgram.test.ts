@@ -75,6 +75,19 @@ describe('parseFontProgram', () => {
     expect(font.metrics.win).toEqual({ ascent: 950, descent: 350, lineGap: 0 });
   });
 
+  it('adds the hhea line gap the win metrics do not cover, as GDI does (Times New Roman)', () => {
+    // Times New Roman: win 1825 + 443 equals hhea 1825 + 443, so its whole hhea gap of 87 is external leading.
+    const font = parseFontProgram(
+      buildSyntheticFont({ glyphs: baseGlyphs, unitsPerEm: 2048, ascender: 1825, descender: 443, lineGap: 87, winAscent: 1825, winDescent: 443 })
+    );
+    expect(font.lineMetrics()).toEqual({ ascent: 1825, descent: 443, lineGap: 87 });
+    // Calibri: the win metrics already include the hhea gap, so nothing is added.
+    const calibri = parseFontProgram(
+      buildSyntheticFont({ glyphs: baseGlyphs, unitsPerEm: 2048, ascender: 1536, descender: 512, lineGap: 452, winAscent: 1950, winDescent: 550 })
+    );
+    expect(calibri.lineMetrics().lineGap).toBe(0);
+  });
+
   it('records USE_TYPO_METRICS without changing the single-line metrics', () => {
     const typo = parseFontProgram(buildSyntheticFont({ glyphs: baseGlyphs, useTypoMetrics: true }));
     const plain = parseFontProgram(buildSyntheticFont({ glyphs: baseGlyphs }));

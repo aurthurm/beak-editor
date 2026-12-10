@@ -8,8 +8,10 @@
  * without edits (nothing may be rewritten), splice with one edited paragraph (exactly one block may be
  * rewritten and the result must import again with the edit), and compare the layout page count with
  * the count Word saved in docProps/app.xml. A summary table is printed; set BEAK_REAL_DOCS_REPORT to a
- * file path to also write it as JSON.
+ * file path to also write it as JSON. Set BEAK_REAL_DOCS_FONTS=system to also lay out with the font files
+ * installed on the machine (found with `fc-list`); families that are not installed use the heuristic.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,11 +21,38 @@ import { documentToIR, irToDocument } from '@amusendame/beakblock-ir';
 import { blocksToDocument, documentToBlocks, type BeakDocument } from '@amusendame/beakblock-schema';
 import { spliceDocx } from '@amusendame/beakblock-export-docx';
 import { importDocxToDocument, ooxmlPassthroughExtension } from '@amusendame/beakblock-import-docx';
-import { layoutDocument } from '@amusendame/beakblock-layout';
+import { layoutDocument, loadFontMeasurer, type FontFamilySources, type Measurer } from '@amusendame/beakblock-layout';
 import { strFromU8, unzipSync } from 'fflate';
 
 const dir = process.env.BEAK_REAL_DOCS?.replace(/^~/, process.env.HOME ?? '~');
 const MAX_BYTES = Number(process.env.BEAK_REAL_DOCS_MAX_BYTES ?? 200 * 1024 * 1024);
+
+/** Regular, bold, italic and bold italic files of every installed family, from `fc-list`. */
+function systemFonts(): Record<string, FontFamilySources> {
+  let listing = '';
+  try {
+    listing = execFileSync('fc-list', ['--format', '%{family[0]}|%{style[0]}|%{file}\\n'], { encoding: 'utf8' });
+  } catch {
+    return {};
+  }
+  const out: Record<string, Partial<FontFamilySources>> = {};
+  for (const line of listing.split('\n')) {
+    const [family, style, file] = line.split('|');
+    if (!family || !file || !/\.(ttf|otf)$/i.test(file)) continue;
+    const s = style.toLowerCase();
+    const bold = /bold/.test(s);
+    const italic = /italic|oblique/.test(s);
+    const plain = /^(regular|normal|book|roman)$/.test(s);
+    const variant = bold && italic ? 'boldItalic' : bold ? 'bold' : italic ? 'italic' : plain ? 'regular' : null;
+    if (!variant) continue;
+    const entry = (out[family] ??= {});
+    entry[variant] ??= new Uint8Array(readFileSync(file));
+  }
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => v.regular)) as Record<string, FontFamilySources>;
+}
+
+const fontMeasurer: Promise<Measurer | null> =
+  process.env.BEAK_REAL_DOCS_FONTS === 'system' && dir ? loadFontMeasurer({ fonts: systemFonts() }) : Promise.resolve(null);
 
 function documentWithBlocks(doc: BeakDocument, blocks: Block[]): BeakDocument {
   const groups: Block[][] = [[]];
@@ -80,7 +109,7 @@ interface Row {
   losses?: number;
   unchanged?: { regenerated: number; inserted: number; deleted: number; identical: boolean };
   edited?: { regenerated: number; reimported: boolean };
-  pages?: { word: number | null; layout: number };
+  pages?: { word: number | null; layout: number; fonts?: number };
   ms?: number;
 }
 
@@ -105,6 +134,8 @@ describe.skipIf(!dir)('real documents', () => {
 
         stage = 'layout';
         row.pages = { word: wordPages(bytes), layout: layoutDocument(ir).pageCount };
+        const measurer = await fontMeasurer;
+        if (measurer) row.pages.fonts = layoutDocument(ir, { measurer }).pageCount;
 
         stage = 'editor';
         const editor = mount(document);
@@ -152,7 +183,9 @@ describe.skipIf(!dir)('real documents', () => {
         losses: row.losses,
         unchanged: row.unchanged ? `${row.unchanged.regenerated}/${row.unchanged.inserted}/${row.unchanged.deleted} ${row.unchanged.identical ? 'same' : 'DIFF'}` : '',
         edited: row.edited ? `${row.edited.regenerated} ${row.edited.reimported ? 'ok' : 'LOST'}` : '',
-        pages: row.pages ? `${row.pages.layout} vs word ${row.pages.word ?? '?'}` : '',
+        pages: row.pages
+          ? `${row.pages.layout}${row.pages.fonts !== undefined ? ` (fonts ${row.pages.fonts})` : ''} vs word ${row.pages.word ?? '?'}`
+          : '',
         ms: row.ms,
         error: row.error ? `${row.stage}: ${row.error.slice(0, 80)}` : '',
       })),

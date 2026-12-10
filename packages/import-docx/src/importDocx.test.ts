@@ -488,3 +488,44 @@ describe('ooxmlPassthroughExtension', () => {
     expect(view.dom.textContent).toContain('Step one');
   });
 });
+
+describe('importDocx: default style and table style spacing', () => {
+  const stylesXml = (defaultId: string) => `${HEADER}<w:styles ${NS}>
+    <w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+    <w:style w:type="paragraph" w:default="1" w:styleId="${defaultId}"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:style>
+    <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:basedOn w:val="${defaultId}"/><w:pPr><w:spacing w:before="60"/></w:pPr></w:style>
+    <w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/><w:pPr><w:spacing w:before="40" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>
+  </w:styles>`;
+  const table = (paragraph: string) =>
+    `<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${paragraph}</w:tc></w:tr></w:tbl>`;
+  const load = async (body: string, defaultId = 'Normal') =>
+    (
+      await importDocx(
+        makeDocx(pkg(body, { 'word/styles.xml': stylesXml(defaultId) }, [['rId1', REL_TYPES.styles, 'styles.xml']])),
+      )
+    ).ir;
+
+  it('records a default paragraph style whose id is not Normal', async () => {
+    expect((await load('<w:p/>', '1')).styles.defaultParagraph).toBe('1');
+    expect((await load('<w:p/>')).styles.defaultParagraph).toBeUndefined();
+  });
+
+  it('stacks the table style under the paragraph style chain for cell paragraphs', async () => {
+    const body = (await load('<w:p><w:r><w:t>a</w:t></w:r></w:p>')).sections[0].body[0] as IRParagraph;
+    expect(body.props.spacing?.beforePt ?? 0).toBe(0);
+    const cellSpacing = async (paragraph: string) => {
+      const ir = await load(table(paragraph));
+      const t = ir.sections[0].body[0] as IRTable;
+      return (t.rows[0].cells[0].blocks[0] as IRParagraph).props.spacing;
+    };
+    // Normal sets after and line, so they win over the table style; before comes from the table style.
+    expect(await cellSpacing('<w:p><w:r><w:t>a</w:t></w:r></w:p>')).toEqual({ beforePt: 2, afterPt: 6, line: 276, lineRule: 'auto' });
+    // Direct formatting wins over everything, attribute by attribute.
+    expect(await cellSpacing('<w:p><w:pPr><w:pStyle w:val="Body"/><w:spacing w:after="0"/></w:pPr></w:p>')).toEqual({
+      beforePt: 3,
+      afterPt: 0,
+      line: 276,
+      lineRule: 'auto',
+    });
+  });
+});

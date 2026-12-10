@@ -57,6 +57,15 @@ describe('line breaking', () => {
 });
 
 describe('style resolution', () => {
+  it('uses the style sheet default paragraph style for paragraphs without a style', () => {
+    const doc = documentOf([]);
+    doc.styles.paragraph['1'] = { id: '1', name: 'Normal', basedOn: null, paraProps: { spacing: { beforePt: 0, afterPt: 6, line: 276, lineRule: 'auto' } }, runProps: { sizePt: 12 } };
+    doc.styles.defaultParagraph = '1';
+    const resolved = resolveParagraph(para('x'), doc);
+    expect(resolved.afterPt).toBe(6);
+    expect(resolved.base.sizePt).toBe(12);
+  });
+
   it('inherits from basedOn and lets direct props win', () => {
     const doc = documentOf([]);
     const heading2 = resolveParagraph(para('h', { styleId: 'Heading2' }), doc);

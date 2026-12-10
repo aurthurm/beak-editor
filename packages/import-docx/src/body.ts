@@ -38,7 +38,7 @@ import type {
 } from '@amusendame/beakblock-ir';
 
 import { addLoss, OOXML_PASSTHROUGH_TYPE, type PartContext } from './context';
-import { inheritedSpacing } from './styles';
+import { inheritedSpacing, partialSpacing, resolveSpacing } from './styles';
 import { anyAttr, child, childrenNamed, kids, onOff, parseXml, rAttr, serializeElement, textOf, wAttr, wNum } from './dom';
 import type { LossCode } from './losses';
 import { mimeForPath, readRelationships, readText, toDataUri } from './package';
@@ -312,6 +312,12 @@ function paragraphProps(pPr: Element | null, ctx: PartContext): IRParagraph['pro
   const pStyle = child(pPr, 'pStyle');
   const styleId = (pStyle ? wAttr(pStyle, 'val') : null) ?? ctx.shared.defaultParagraphStyle;
   const props = parseParaProps(pPr, inheritedSpacing(ctx.shared.styles, styleId));
+  // In a table whose style sets paragraph spacing, the stacked value differs from what the paragraph style
+  // alone gives, so it is recorded on the paragraph.
+  const tableStyle = ctx.tableStyle ? ctx.shared.spacing?.table.get(ctx.tableStyle) : undefined;
+  if (ctx.shared.spacing && tableStyle && Object.keys(tableStyle.own).length > 0) {
+    props.spacing = resolveSpacing(ctx.shared.spacing, styleId, ctx.tableStyle, partialSpacing(pPr));
+  }
   if (props.numbering === undefined && props.styleId) {
     const inherited = numberingFromStyles(props.styleId, ctx.shared.styles);
     if (inherited !== undefined) props.numbering = inherited ? { ...inherited } : null;
@@ -900,7 +906,14 @@ function tableBlock(tbl: Element, ctx: PartContext): IRTable {
 
   const wrappedRows = wrappedChildren(tbl, 'tr');
   const trs = wrappedRows.map(({ el }) => el);
-  const rows = trs.map((tr) => tableRow(tr, ctx));
+  const outerTableStyle = ctx.tableStyle;
+  ctx.tableStyle = styleId ?? undefined;
+  let rows: IRTableRow[];
+  try {
+    rows = trs.map((tr) => tableRow(tr, ctx));
+  } finally {
+    ctx.tableStyle = outerTableStyle;
+  }
   let grid = childrenNamed(child(tbl, 'tblGrid'), 'gridCol').map((col) => wNum(col, 'w') ?? 0);
 
   const columns = Math.max(0, ...rows.map((row) => row.cells.reduce((sum, cell) => sum + cell.props.gridSpan, 0)));

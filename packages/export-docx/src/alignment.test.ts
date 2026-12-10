@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import type { IRBlock, IRDocument, IROoxmlOrigin, IROoxmlRunOrigin } from '@amusendame/beakblock-ir';
 import { irToDocumentXml } from './export';
 import { alignText, originOffsetsOf } from './alignment';
+import { createFontResolver } from './formatting';
+import { stylesXml } from './parts';
 import type { RunProps } from './types';
 
 const BOLD = '<w:rPr><w:b/></w:rPr>';
@@ -133,5 +135,25 @@ describe('run origins after text edits', () => {
       ]),
     );
     expect(runRprs(xml)).toEqual([BOLD, ITALIC_DOUBLE, RED]);
+  });
+});
+
+describe('stylesXml default paragraph style', () => {
+  it('marks the style sheet default, not a style named Normal, as the default', () => {
+    const xml = stylesXml(
+      {
+        paragraph: {
+          '1': { id: '1', name: 'Normal', basedOn: null, runProps: { sizePt: 12 } },
+          Body: { id: 'Body', name: 'Body', basedOn: '1' },
+        },
+        character: {},
+        table: {},
+        defaultParagraph: '1',
+      },
+      createFontResolver(),
+    );
+    expect(xml).toContain('<w:style w:type="paragraph" w:default="1" w:styleId="1">');
+    expect(xml).toContain('<w:style w:type="paragraph" w:styleId="Body">');
+    expect(xml).toMatch(/<w:rPrDefault><w:rPr>.*<w:sz w:val="24"\/>/);
   });
 });
