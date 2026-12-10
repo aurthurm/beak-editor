@@ -11,7 +11,7 @@ import type { PartContext, SharedState } from './context';
 import { parseXml, type DomParserLike } from './dom';
 import type { LossReport } from './losses';
 import { bodyOf, readDocumentProperties, readPackage, readRelationships, readText } from './package';
-import { parseNumbering, parseStyles } from './styles';
+import { parseNumbering, defaultParagraphStyleId, parseStyles } from './styles';
 import type { ZipLimits } from './zipGuard';
 
 /** Options for {@link importDocx}. */
@@ -124,7 +124,10 @@ export async function importDocx(bytes: Uint8Array | ArrayBuffer, options: Impor
   const stylesXml = readText(files, 'word/styles.xml');
   if (stylesXml !== null) {
     const doc = parseXml(stylesXml, parser);
-    if (doc) shared.styles = parseStyles(doc.documentElement);
+    if (doc) {
+      shared.styles = parseStyles(doc.documentElement);
+      shared.defaultParagraphStyle = defaultParagraphStyleId(doc.documentElement);
+    }
     else losses.push({ code: 'part-parse-error', severity: 'error', message: 'word/styles.xml is not well-formed XML.', location: 'word/styles.xml' });
   }
 

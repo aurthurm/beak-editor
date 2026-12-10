@@ -124,6 +124,12 @@ export interface FieldContent {
   name: string | null;
   format?: string;
   fallback?: string;
+  /**
+   * Field instruction as read from a document (`w:instrText`), kept so switches the model does not hold
+   * (`\\* MERGEFORMAT`, `\\h`, ...) survive a round trip. Export uses it while the field type and name still
+   * match it.
+   */
+  instr?: string;
 }
 
 /**

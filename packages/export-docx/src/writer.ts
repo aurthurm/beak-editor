@@ -417,10 +417,18 @@ export class DocxWriter {
    * Serialises one top-level or nested block for splice export. `sectPr` is written into the block when it
    * is a paragraph (or an image paragraph); `consumed` reports whether it was.
    */
-  blockXml(block: IRBlock, sectPr?: string): { xml: string; consumed: boolean; paragraph: boolean } {
-    const result = this.block(block, sectPr);
-    return { xml: result.xml, consumed: result.consumed, paragraph: result.paragraph };
+  blockXml(block: IRBlock, sectPr?: string, options: { floats?: readonly string[] } = {}): { xml: string; consumed: boolean; paragraph: boolean } {
+    this.carriedFloats = options.floats;
+    try {
+      const result = this.block(block, sectPr);
+      return { xml: result.xml, consumed: result.consumed, paragraph: result.paragraph };
+    } finally {
+      this.carriedFloats = undefined;
+    }
   }
+
+  /** Runs with floating pictures to write at the start of the next paragraph (splice export, see `IROoxmlOrigin.floats`). */
+  private carriedFloats: readonly string[] | undefined;
 
   /**
    * Table properties and grid: the children of `w:tblPr`, the grid columns, and the `w:tblGrid` children.
@@ -624,8 +632,10 @@ export class DocxWriter {
         'info',
       );
     }
-    const numPr = this.numPr(p.props.numbering, blockId);
     const origin = this.usableOrigin(p.source?.ooxml);
+    // An explicit "no numbering" (w:numId 0) read at import is kept when the editor dropped it.
+    const numbering = p.props.numbering === undefined && origin?.paraProps?.numbering === null ? null : p.props.numbering;
+    const numPr = this.numPr(numbering, blockId);
     // With an original `w:pPr`, only the edited properties are rewritten; otherwise the props are generated.
     const merged = origin ? mergeParagraphProps(origin, p.props, { numPr, sectPr: sectPr ?? '' }) : null;
     const props = merged ?? pPr(paragraphPropsInner(p.props, { pStyle: p.props.styleId, numPr }) + (sectPr ?? ''));
@@ -633,10 +643,14 @@ export class DocxWriter {
     const source = origin ? { origin, blockId } : undefined;
     // The editor has no inline page break: the breaks recorded at import are put back where they were.
     const runs = carryPageBreaks(p.runs, p.source?.ooxml?.breaks);
-    return `<w:p>${props}${bookmark.start}${this.inlines(runs, source)}${bookmark.end}</w:p>`;
+    const floats = this.carriedFloats?.join('') ?? '';
+    this.carriedFloats = undefined;
+    return `<w:p>${props}${bookmark.start}${floats}${this.inlines(runs, source)}${bookmark.end}</w:p>`;
   }
 
   private numPr(ref: IRParagraph['props']['numbering'], blockId?: string): string {
+    // `null` removes numbering that the paragraph style would apply.
+    if (ref === null) return '<w:numPr><w:numId w:val="0"/></w:numPr>';
     if (!ref) return '';
     const numId = this.maps.instance.get(ref.numId);
     if (numId === undefined) {
@@ -1100,7 +1114,9 @@ export class DocxWriter {
     const name = `Picture ${id}`;
     const descr = escapeXml(alt ?? '');
     return (
-      '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">' +
+      // DrawingML namespaces are declared on the drawing, as Word does, so a spliced part never needs them on its root.
+      '<w:drawing xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+      '<wp:inline distT="0" distB="0" distL="0" distR="0">' +
       `<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>` +
       `<wp:docPr id="${id}" name="${name}" descr="${descr}"/>` +
       '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>' +

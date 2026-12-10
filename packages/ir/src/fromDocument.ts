@@ -258,6 +258,20 @@ function styledToRun(item: StyledLike, link?: { href: string; title?: string; ta
   return run;
 }
 
+/**
+ * The instruction read from the document, while it still names the same field: its keyword and first
+ * argument match the field type and name. Switches the model does not hold (`\\* MERGEFORMAT`) are kept.
+ */
+function keptInstruction(instr: unknown, fieldType: string, name: string | null | undefined, format: string | null | undefined): string | undefined {
+  if (typeof instr !== 'string' || !instr.trim()) return undefined;
+  const words = instr.trim().split(/\s+/);
+  if (words[0]?.toUpperCase() !== fieldType.toUpperCase()) return undefined;
+  const argument = words[1] && !words[1].startsWith('\\') ? words[1].replace(/^"|"$/g, '') : undefined;
+  if ((name ?? undefined) !== undefined && argument !== name) return undefined;
+  if (format && !instr.includes(`\\* ${format}`)) return undefined;
+  return instr;
+}
+
 function fieldToIR(item: Record<string, unknown>): IRField {
   const fieldType = String(item.fieldType) as FieldType;
   const name = item.name as string | null | undefined;
@@ -266,7 +280,7 @@ function fieldToIR(item: Record<string, unknown>): IRField {
   const field: IRField = {
     type: 'field',
     fieldType,
-    instr: fieldInstruction(fieldType, name, format),
+    instr: keptInstruction(item.instr, fieldType, name, format) ?? fieldInstruction(fieldType, name, format),
     cachedText: fallback ?? '',
   };
   if ('name' in item) field.name = name ?? null;
@@ -551,6 +565,7 @@ function convertImage(block: Block): IRImageBlock {
   if (split.ooxml && image.source) image.source.ooxml = split.ooxml;
   if (typeof props.width === 'number' && props.width > 0) {
     image.widthPt = props.width * PT_PER_PX;
+    if (typeof props.aspectRatio === 'number' && props.aspectRatio > 0) image.heightPt = image.widthPt * props.aspectRatio;
   }
   if (typeof props.alt === 'string') {
     image.alt = props.alt;

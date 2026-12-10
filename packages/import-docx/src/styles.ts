@@ -14,8 +14,7 @@ import type {
   NumberingLevel,
   ParagraphStyle,
   StyleSheet,
-  TableStyle,
-} from './model';
+  TableStyle, SpacingProps } from './model';
 import { addLoss, type PartContext } from './context';
 import type { TableEdge } from './model';
 
@@ -44,10 +43,37 @@ function styleName(style: Element): string {
   return wAttr(child(style, 'name') ?? style, 'val') ?? '';
 }
 
-/** Parses `styles.xml`. Unknown style types are skipped. */
+/**
+ * Parses `styles.xml`. Unknown style types are skipped.
+ *
+ * Paragraph spacing is resolved the way Word resolves it: each `w:spacing` attribute a style leaves out comes
+ * from the style it is based on, and finally from the document defaults (`w:docDefaults`). Root paragraph
+ * styles also take the default spacing and character props, so the style chain carries the document defaults.
+ */
 export function parseStyles(root: Element | null): StyleSheet {
   const sheet: StyleSheet = { paragraph: {}, character: {}, table: {} };
   if (!root) return sheet;
+
+  const defaults = child(root, 'docDefaults');
+  const defaultParaProps = parseParaProps(child(child(defaults, 'pPrDefault'), 'pPr'));
+  const defaultRunProps = parseRunProps(child(child(defaults, 'rPrDefault'), 'rPr'));
+  const paragraphStyles = new Map<string, Element>();
+  for (const style of childrenNamed(root, 'style')) {
+    const id = wAttr(style, 'styleId');
+    if (id && wAttr(style, 'type') === 'paragraph') paragraphStyles.set(id, style);
+  }
+  const resolvedSpacing = new Map<string, SpacingProps | undefined>();
+  const spacingOf = (id: string, seen: Set<string>): SpacingProps | undefined => {
+    if (resolvedSpacing.has(id)) return resolvedSpacing.get(id);
+    const style = paragraphStyles.get(id);
+    if (!style || seen.has(id)) return defaultParaProps.spacing ?? undefined;
+    seen.add(id);
+    const basedOn = wAttr(child(style, 'basedOn') ?? style, 'val');
+    const parent = basedOn && paragraphStyles.has(basedOn) ? spacingOf(basedOn, seen) : (defaultParaProps.spacing ?? undefined);
+    const own = parseParaProps(child(style, 'pPr'), parent).spacing ?? parent;
+    resolvedSpacing.set(id, own);
+    return own;
+  };
 
   for (const style of childrenNamed(root, 'style')) {
     const id = wAttr(style, 'styleId');
@@ -63,9 +89,12 @@ export function parseStyles(root: Element | null): StyleSheet {
       if (basedOn) entry.basedOn = basedOn;
       const next = wAttr(child(style, 'next') ?? style, 'val');
       if (next) entry.next = next;
-      const paraProps = parseParaProps(pPr);
+      const root = !basedOn || !paragraphStyles.has(basedOn);
+      const parentSpacing = root ? (defaultParaProps.spacing ?? undefined) : spacingOf(basedOn, new Set());
+      const paraProps = parseParaProps(pPr, parentSpacing);
+      if (root && paraProps.spacing === undefined && defaultParaProps.spacing) paraProps.spacing = { ...defaultParaProps.spacing };
       if (Object.keys(paraProps).length > 0) entry.paraProps = paraProps;
-      const runProps = parseRunProps(rPr);
+      const runProps = { ...(root ? defaultRunProps : {}), ...parseRunProps(rPr) };
       if (Object.keys(runProps).length > 0) entry.runProps = runProps;
       const outline = wNum(child(pPr, 'outlineLvl'), 'val');
       if (outline !== undefined) entry.outlineLevel = outline;
@@ -81,6 +110,29 @@ export function parseStyles(root: Element | null): StyleSheet {
     }
   }
   return sheet;
+}
+
+/** Id of the default paragraph style (`w:default="1"`), used by paragraphs without `w:pStyle`. */
+export function defaultParagraphStyleId(root: Element | null): string | undefined {
+  if (!root) return undefined;
+  const style = childrenNamed(root, 'style').find((item) => wAttr(item, 'type') === 'paragraph' && (wAttr(item, 'default') === '1' || wAttr(item, 'default') === 'true'));
+  return style ? (wAttr(style, 'styleId') ?? undefined) : undefined;
+}
+
+/**
+ * Spacing a paragraph inherits from its style: the nearest style in the chain that has spacing (style spacing is
+ * already resolved against the chain and the document defaults by {@link parseStyles}).
+ */
+export function inheritedSpacing(styles: StyleSheet, styleId: string | undefined): SpacingProps | undefined {
+  const seen = new Set<string>();
+  let current = styleId;
+  while (current && !seen.has(current) && styles.paragraph[current]) {
+    seen.add(current);
+    const spacing = styles.paragraph[current].paraProps?.spacing;
+    if (spacing) return spacing;
+    current = styles.paragraph[current].basedOn ?? undefined;
+  }
+  return undefined;
 }
 
 function parseTableStyle(style: Element, id: string, name: string, basedOn: string | undefined): TableStyle {

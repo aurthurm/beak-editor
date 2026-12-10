@@ -254,6 +254,7 @@ function nodeContentToInline(node: PMNode): InlineContent[] {
         name: child.attrs.name != null ? String(child.attrs.name) : null,
         ...(child.attrs.format ? { format: String(child.attrs.format) } : {}),
         ...(child.attrs.fallback != null ? { fallback: String(child.attrs.fallback) } : {}),
+        ...(child.attrs.instr ? { instr: String(child.attrs.instr) } : {}),
       };
       content.push(fieldItem);
       return;

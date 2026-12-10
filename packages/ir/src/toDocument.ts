@@ -7,6 +7,7 @@
  * @module
  */
 
+import { fieldInstruction } from './fieldInstr';
 import type { Block, InlineContent, TextStyles } from '@amusendame/beakblock-core';
 import { cloneValue, createId } from '@amusendame/beakblock-schema';
 import type { BeakDocument, DocumentSection, HeaderFooterSet, ParaProps, RunProps } from '@amusendame/beakblock-schema';
@@ -158,6 +159,7 @@ function fieldToInline(field: IRField): Record<string, unknown> {
   // Imported fields keep their cached result as the fallback when no explicit fallback is set.
   const fallback = field.fallback ?? (field.cachedText || null);
   if (fallback !== null) inline.fallback = fallback;
+  if (field.instr && field.instr !== fieldInstruction(field.fieldType, field.name, field.format)) inline.instr = field.instr;
   return inline;
 }
 
@@ -213,6 +215,8 @@ function reverseImage(image: IRImageBlock): Block {
   props.src = image.src;
   if (image.alt !== undefined) props.alt = image.alt;
   if (image.widthPt !== undefined) props.width = image.widthPt * PX_PER_PT;
+  // The editor sizes images by width only; the height travels as a ratio so a resize keeps the aspect.
+  if (image.widthPt && image.heightPt) props.aspectRatio = image.heightPt / image.widthPt;
   return { id: source?.blockId || createId('blk'), type: source?.blockType ?? 'image', props };
 }
 
@@ -305,6 +309,10 @@ function reverseRow(row: IRTableRow, rowIndex: number, slots: ReadonlySet<string
   }
   const source = row.source;
   const rowProps: Record<string, unknown> = cloneValue(source?.props ?? {});
+  // Row settings the editor models (repeat as header row, do not split, height); imported rows have no block props.
+  if (row.props.isHeader !== undefined) rowProps.isHeader = row.props.isHeader;
+  if (row.props.cantSplit !== undefined) rowProps.cantSplit = row.props.cantSplit;
+  if (row.props.heightTwips !== undefined) rowProps.heightTwips = row.props.heightTwips;
   if (source?.ooxml) rowProps[OOXML_PROP] = cloneValue(source.ooxml);
   return {
     id: source?.blockId || row.props.id || createId('blk'),

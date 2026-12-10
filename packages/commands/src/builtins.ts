@@ -25,6 +25,8 @@ import {
   deleteRow,
   deleteTable,
   isInTable,
+  toggleHeaderRow,
+  toggleRowCantSplit,
 } from '@amusendame/beakblock-core';
 
 import type { CommandContext, CommandDefinition } from './types';
@@ -526,6 +528,22 @@ function tableCommand(
     repeatable: true,
     isEnabled: ({ editor }) => editor.isEditable && isInTable(editor.pm.state),
     run: ({ editor }) => runStateCommand(editor, cmd),
+  };
+}
+
+/** A table row setting toggle (`isHeader`, `cantSplit`), active when the row at the selection has it set. */
+function rowToggleCommand(id: string, label: string, icon: string, attr: 'isHeader' | 'cantSplit', cmd: PMCommand): CommandDefinition {
+  return {
+    ...tableCommand(id, label, icon, cmd),
+    operation: 'formatBlock',
+    isActive: ({ editor }) => {
+      const { $from } = editor.pm.state.selection;
+      for (let depth = $from.depth; depth > 0; depth--) {
+        const node = $from.node(depth);
+        if (node.type.spec.tableRole === 'row') return node.attrs[attr] === true;
+      }
+      return false;
+    },
   };
 }
 
@@ -1071,6 +1089,8 @@ export function createBuiltInCommands(): CommandDefinition[] {
     tableCommand('table.deleteRow', 'Delete row', 'trash-2', deleteRow),
     tableCommand('table.deleteColumn', 'Delete column', 'trash-2', deleteColumn),
     tableCommand('table.deleteTable', 'Delete table', 'table-x', deleteTable),
+    rowToggleCommand('table.toggleHeaderRow', 'Repeat as header row', 'table-header-row', 'isHeader', toggleHeaderRow),
+    rowToggleCommand('table.toggleRowCantSplit', "Don't split row across pages", 'table-row-lock', 'cantSplit', toggleRowCantSplit),
 
     // History
     {

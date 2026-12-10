@@ -137,13 +137,36 @@ export const Ribbon = defineComponent({
       }
     }
 
+    /** Closes an open colour popover: Escape returns focus to its button, a press outside it just closes it. */
+    function onPopoverKeydown(event: KeyboardEvent): void {
+      if (event.key !== 'Escape' || openColor.value === null) return;
+      const id = openColor.value;
+      openColor.value = null;
+      event.preventDefault();
+      event.stopPropagation();
+      const buttons = rootRef.value?.querySelectorAll<HTMLElement>('.bb-office-color-wrap [data-command]') ?? [];
+      [...buttons].find((button) => button.dataset.command === id)?.focus();
+    }
+
+    function onDocumentPointerdown(event: Event): void {
+      if (openColor.value === null) return;
+      const target = event.target as Node | null;
+      const wraps = rootRef.value?.querySelectorAll('.bb-office-color-wrap') ?? [];
+      if (target && [...wraps].some((wrap) => wrap.contains(target))) return;
+      openColor.value = null;
+    }
+
     onMounted(() => {
       window.addEventListener('keydown', onWindowKeydown);
       window.addEventListener('keyup', onWindowKeyup);
+      window.addEventListener('keydown', onPopoverKeydown, true);
+      document.addEventListener('pointerdown', onDocumentPointerdown, true);
     });
     onBeforeUnmount(() => {
       window.removeEventListener('keydown', onWindowKeydown);
       window.removeEventListener('keyup', onWindowKeyup);
+      window.removeEventListener('keydown', onPopoverKeydown, true);
+      document.removeEventListener('pointerdown', onDocumentPointerdown, true);
     });
 
     expose({ focusRibbon, selectTab });

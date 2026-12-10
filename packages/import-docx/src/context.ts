@@ -24,6 +24,8 @@ export interface SharedState {
   /** Parsed header and footer parts keyed by package path. */
   partBlocks: Map<string, IRBlock[]>;
   styles: StyleSheet;
+  /** Id of the default paragraph style, for paragraphs without `w:pStyle`. */
+  defaultParagraphStyle?: string;
   numbering: NumberingDefinitions;
   /** Property children the editor does not model, by element name, reported once per document. */
   unmodelled: { run: Set<string>; paragraph: Set<string> };

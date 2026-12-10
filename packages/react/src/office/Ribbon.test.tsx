@@ -153,6 +153,30 @@ describe('React ribbon: font selects and highlight', () => {
     expect(markOf(editor, 'highlight')).toBeUndefined();
   });
 
+  it('closes the colour palette on Escape (focus back on its button) and on a press outside it', () => {
+    const { host, editor } = setup();
+    select(editor, 1, 6);
+    const trigger = () => host.querySelector<HTMLButtonElement>('button[data-command="format.textHighlight"]')!;
+    click(trigger());
+    expect(host.querySelector('.bb-office-color-popover')).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(host.querySelector('.bb-office-color-popover')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+
+    click(trigger());
+    // A press inside the palette keeps it open; a press elsewhere closes it.
+    act(() => {
+      host.querySelector('.bb-office-color-popover')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(host.querySelector('.bb-office-color-popover')).not.toBeNull();
+    act(() => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(host.querySelector('.bb-office-color-popover')).toBeNull();
+  });
+
   it('shows Shading in the Paragraph group, with No shading removing the background', () => {
     const { host, editor, registry } = setup();
     select(editor, 1, 6);

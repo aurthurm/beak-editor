@@ -50,7 +50,7 @@ import { createFontResolver, pPr } from './formatting';
 import { valEl } from './xml';
 import type { FontResolver } from './formatting';
 import { ZIP_OPTIONS } from './export';
-import { paragraphPropsChanged, runPropsChanged, elementSpans, splitRoot, topLevelChildren } from './sourceMerge';
+import { paragraphPropsChanged, runPropsChanged, elementSpans, mergeChildren, sameValue, splitRoot, topLevelChildren } from './sourceMerge';
 import type { ElementSpan } from './sourceMerge';
 import { CONTENT_TYPES, numberingMaps, numberingXml, REL_TYPES, Rels, stylesXml, WORD_NS, XML_DECL } from './parts';
 import type { NumberingMaps } from './parts';
@@ -225,6 +225,33 @@ function paragraphText(p: IRParagraph): string {
   return p.runs.map(plainText).join('');
 }
 
+/**
+ * Compares two paragraph structure signatures. Neighbouring runs with the same link and revision count as
+ * one: the editor joins runs whose marks agree (for example the runs of one hyperlink), and the text and
+ * run props are compared separately.
+ */
+function sameStructure(recorded: string | undefined, current: string): boolean {
+  if (recorded === undefined) return false;
+  if (recorded === current) return true;
+  const collapse = (signature: string): string | null => {
+    try {
+      const items = JSON.parse(signature) as unknown[];
+      if (!Array.isArray(items)) return null;
+      const out: string[] = [];
+      for (const item of items) {
+        const key = JSON.stringify(item);
+        if ((item as { t?: string })?.t === 'run' && out[out.length - 1] === key) continue;
+        out.push(key);
+      }
+      return out.join(',');
+    } catch {
+      return null;
+    }
+  };
+  const a = collapse(recorded);
+  return a !== null && a === collapse(current);
+}
+
 /** The text an origin was read from (its recorded text, else the text of its runs). */
 function originalTextOf(origin: IROoxmlOrigin): string {
   return origin.text ?? (origin.runs ?? []).map((piece) => piece.text ?? '').join('');
@@ -236,7 +263,7 @@ function originalTextOf(origin: IROoxmlOrigin): string {
  */
 export function paragraphUnchanged(p: IRParagraph, origin: IROoxmlOrigin): boolean {
   // Page breaks the editor cannot hold are put back from the origin before the structure is compared.
-  if (origin.signature !== paragraphStructureSignature(carryPageBreaks(p.runs, origin.breaks))) return false;
+  if (!sameStructure(origin.signature, paragraphStructureSignature(carryPageBreaks(p.runs, origin.breaks)))) return false;
   if (paragraphText(p) !== originalTextOf(origin)) return false;
   if (paragraphPropsChanged(origin, p.props)) return false;
   const pieces = origin.runs ?? [];
@@ -246,13 +273,11 @@ export function paragraphUnchanged(p: IRParagraph, origin: IROoxmlOrigin): boole
     if (item.type === 'run' && item.text.length > 0) {
       const covering = pieces.filter((piece) => piece.start < at + length && piece.end > at);
       if (covering.length === 0) return false;
-      if (new Set(covering.map((piece) => piece.rPr ?? '')).size > 1) return false;
-      const first = covering[0];
-      if (first.rPr === undefined) {
-        if (Object.values(item.props).some((value) => value !== undefined)) return false;
-      } else if (runPropsChanged(first, item.props)) {
-        return false;
-      }
+      // The importer joins neighbouring runs whose modelled props agree even when their rPr differs in
+      // children the model does not hold (w:lang, rFonts w:hint, ...). Every source run must still match.
+      // A run without w:rPr can still carry props (a character style from its hyperlink), so every source
+      // run is compared through its parsed props.
+      if (covering.some((piece) => runPropsChanged(piece, item.props))) return false;
     }
     at += length;
   }
@@ -399,6 +424,8 @@ function ensureNamespaces(doc: string, generated: string, rootName = 'w:document
   for (const prefix of used) {
     if (!(prefix in NAMESPACE_URI)) continue;
     if (new RegExp(`\\sxmlns:${prefix}=`).test(tag)) continue;
+    // Prefixes declared inside the content itself (DrawingML on w:drawing, as Word and the writer do) need nothing on the root.
+    if (generated.includes(` xmlns:${prefix}="`)) continue;
     tag = tag.slice(0, -1) + ` xmlns:${prefix}="${NAMESPACE_URI[prefix]}">`;
   }
   return doc.slice(0, root.index) + tag + doc.slice(root.index + root[0].length);
@@ -560,6 +587,8 @@ function spliceBlocks(scope: SpliceScope, part: string, container: Container, it
 
   interface Decision {
     kept: boolean;
+    /** The paragraph is written again with its floating pictures (from the origin); the image blocks are not written. */
+    floats?: readonly string[];
     /** Set for a table or content control that is spliced recursively. */
     container?: Rendered;
   }
@@ -581,7 +610,20 @@ function spliceBlocks(scope: SpliceScope, part: string, container: Container, it
       list.length === claims &&
       own === breakAt.get(index) &&
       list.every((block) => blockUnchanged(block, block.source?.ooxml as IROoxmlOrigin));
-    return { kept: keep };
+    if (keep) return { kept: true };
+    // A paragraph whose floating pictures were split off as image blocks: when only the paragraph changed, it is
+    // written again with the original picture runs, so the pictures keep their anchoring and wrapping.
+    const floats = first.type === 'paragraph' ? first.source?.ooxml?.floats : undefined;
+    const images = list.slice(1);
+    if (
+      floats &&
+      list.length === claims &&
+      images.length === floats.length &&
+      images.every((block) => block.type === 'image' && blockUnchanged(block, block.source?.ooxml as IROoxmlOrigin))
+    ) {
+      return { kept: false, floats };
+    }
+    return { kept: false };
   };
 
   for (const item of items) {
@@ -619,6 +661,24 @@ function spliceBlocks(scope: SpliceScope, part: string, container: Container, it
       if (decision.kept) {
         direct.kept += 1;
         paragraph = block.type === 'paragraph' || block.type === 'image';
+        continue;
+      }
+      if (decision.floats) {
+        // The pictures travel inside the rewritten paragraph; their own blocks add nothing.
+        if (block.type === 'image') {
+          direct.kept += 1;
+          if (item.sectPr !== undefined) {
+            pieces.push(sectionBreakParagraph(item.sectPr));
+            kept = false;
+          }
+          continue;
+        }
+        kept = false;
+        const result = scope.writer.blockXml(block, item.sectPr, { floats: decision.floats });
+        pieces.push(span.gap + result.xml);
+        paragraph = result.paragraph;
+        if (item.sectPr !== undefined && !result.consumed) pieces.push(sectionBreakParagraph(item.sectPr));
+        direct.regenerated += 1;
         continue;
       }
       // Not kept: this block is written again below.
@@ -669,6 +729,40 @@ const TC_PR_ORDER: readonly string[] = [
   'w:tcFitText', 'w:vAlign', 'w:hideMark', 'w:headers', 'w:cellIns', 'w:cellDel', 'w:cellMerge', 'w:tcPrChange',
 ];
 const TC_PR_OWNED: ReadonlySet<string> = new Set(['w:tcW', 'w:gridSpan', 'w:vMerge']);
+/** Children of `w:trPr` (a choice list; this is the order Word writes them in). */
+const TR_PR_ORDER: readonly string[] = [
+  'cnfStyle', 'divId', 'gridBefore', 'gridAfter', 'wBefore', 'wAfter', 'cantSplit', 'trHeight', 'tblHeader',
+  'tblCellSpacing', 'jc', 'hidden', 'ins', 'del', 'trPrChange',
+];
+
+/**
+ * Row properties for a base row whose settings changed: only the settings that differ from the import are
+ * rewritten (`w:cantSplit`, `w:trHeight`, `w:tblHeader`); every other child, and an unchanged height with its
+ * `w:hRule`, keeps its bytes. Returns `undefined` when the base cannot be merged.
+ */
+function mergeRowProps(base: BaseElement, trPrSpan: ElementSpan | undefined, row: IRTableRow): string | undefined {
+  let original: Record<string, unknown> = {};
+  try {
+    original = JSON.parse(row.source?.ooxml?.head ?? '{}') as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const current = row.props as Record<string, unknown>;
+  const element = trPrSpan ? base.inner.slice(trPrSpan.start, trPrSpan.end) : '<w:trPr></w:trPr>';
+  const root = splitRoot(element, 'w:trPr') ?? (element.endsWith('/>') ? { attrs: element.slice(7, -2), inner: '' } : null);
+  if (!root) return undefined;
+  const changes = [
+    { key: 'cantSplit', names: ['cantSplit'], xml: () => (row.props.cantSplit ? '<w:cantSplit/>' : '') },
+    { key: 'heightTwips', names: ['trHeight'], xml: () => (row.props.heightTwips ? `<w:trHeight w:val="${Math.round(row.props.heightTwips)}" w:hRule="atLeast"/>` : '') },
+    { key: 'isHeader', names: ['tblHeader'], xml: () => (row.props.isHeader ? '<w:tblHeader/>' : '') },
+  ]
+    .filter((change) => !sameValue(current[change.key] ?? undefined, original[change.key] ?? undefined))
+    .map((change) => ({ remove: change.names, add: change.xml() }));
+  const inner = mergeChildren(TR_PR_ORDER, root.inner, changes);
+  if (inner === null) return undefined;
+  return (trPrSpan?.gap ?? '') + (inner ? `<w:trPr${root.attrs}>${inner}</w:trPr>` : '');
+}
+
 /** Children of `w:sdtPr` in schema order; `w:id`, `w:placeholder` and the rest are kept as they are. */
 const SDT_PR_ORDER: readonly string[] = [
   'w:rPr', 'w:alias', 'w:tag', 'w:id', 'w:lock', 'w:placeholder', 'w:temporary', 'w:showingPlcHdr', 'w:dataBinding', 'w:label',
@@ -779,6 +873,48 @@ function mergeProps(
   return { kept: false, xml: `<${name}>${pieces.map((piece) => piece.xml).join('')}</${name}>` };
 }
 
+/**
+ * A content control (`w:sdt`) in a table or row that wraps rows or cells. The IR items it holds point at the
+ * control; they are paired with the wrapped elements in order, and the control's properties keep their bytes.
+ */
+interface WrapGroup {
+  span: ElementSpan;
+  sdt: BaseElement;
+  contentSpan: ElementSpan;
+  content: BaseElement;
+  /** The wrapped `w:tr` or `w:tc` elements, in order. */
+  slots: ElementSpan[];
+  /** Rendered items, with their gaps. */
+  parts: string[];
+  kept: boolean;
+  /** Position of the control in the parent's output list. */
+  at: number;
+}
+
+function openWrapGroup(text: string, span: ElementSpan, local: 'w:tr' | 'w:tc', at: number): WrapGroup | undefined {
+  const sdt = elementOf(text, span);
+  const contentSpan = sdt?.spans.find((item) => item.name === 'w:sdtContent');
+  const content = sdt && contentSpan ? elementOf(sdt.inner, contentSpan) : undefined;
+  if (!sdt || !contentSpan || !content) return undefined;
+  // Only plain wrappers are paired: anything else inside the content would be lost when it is rebuilt.
+  if (content.spans.some((item) => item.name !== local)) return undefined;
+  return { span, sdt, contentSpan, content, slots: content.spans, parts: [], kept: true, at };
+}
+
+/** The opening tag of an element whose XML is `open + inner + close`. */
+function openTagOf(element: BaseElement, name: string): string {
+  return element.xml.slice(0, element.xml.length - element.inner.length - `</${name}>`.length);
+}
+
+/** The control with its base bytes when every wrapped item was kept, else rebuilt around the rendered items. */
+function closeWrapGroup(group: WrapGroup): string {
+  if (group.kept && group.parts.length === group.slots.length) return group.span.gap + group.sdt.xml;
+  const trailing = group.content.inner.slice(group.slots.length ? group.slots[group.slots.length - 1].end : 0);
+  const content = openTagOf(group.content, 'w:sdtContent') + group.parts.join('') + trailing + '</w:sdtContent>';
+  const inner = group.sdt.inner.slice(0, group.contentSpan.start - group.contentSpan.gap.length) + group.contentSpan.gap + content + group.sdt.inner.slice(group.contentSpan.end);
+  return group.span.gap + openTagOf(group.sdt, 'w:sdt') + inner + '</w:sdt>';
+}
+
 /** Splices a table: the properties and each row, so that unchanged rows keep their bytes. */
 function renderTable(scope: SpliceScope, part: string, base: BaseElement | undefined, table: IRTable): Rendered {
   const heads = tableHeadSignatures(table);
@@ -794,8 +930,31 @@ function renderTable(scope: SpliceScope, part: string, base: BaseElement | undef
   const claimedRows = new Set<number>();
   let rowsKept = true;
 
+  const rowGroups = new Map<number, WrapGroup>();
   table.rows.forEach((row, r) => {
     const rowOrigin = row.source?.ooxml;
+    const wrap = base ? originSpan(scope, part, rowContainer, rowOrigin, 'w:sdt') : undefined;
+    if (base && wrap) {
+      const at = rowOrigin!.index as number;
+      let group = rowGroups.get(at);
+      if (!group && !claimedRows.has(at)) {
+        group = openWrapGroup(base.inner, wrap, 'w:tr', rowsXml.length);
+        if (group) {
+          rowGroups.set(at, group);
+          claimedRows.add(at);
+          rowsXml.push('');
+        }
+      }
+      if (group) {
+        const slot = group.slots[group.parts.length];
+        const rowBase = slot ? elementOf(group.content.inner, slot) : undefined;
+        const rendered = renderRow(scope, part, rowBase, row, heads.rows[r], heads.cells[r] ?? [], frame.grid);
+        absorb({ direct, deep }, rendered, rowBase !== undefined);
+        if (!rendered.kept) group.kept = rowsKept = false;
+        group.parts.push((rowBase && slot ? slot.gap : '') + rendered.xml);
+        return;
+      }
+    }
     const span = base ? originSpan(scope, part, rowContainer, rowOrigin, 'w:tr') : undefined;
     const index = span ? (rowOrigin!.index as number) : undefined;
     const rowBase = span && base && index !== undefined && !claimedRows.has(index) ? elementOf(base.inner, span) : undefined;
@@ -805,13 +964,17 @@ function renderTable(scope: SpliceScope, part: string, base: BaseElement | undef
     if (!rendered.kept) rowsKept = false;
     rowsXml.push((rowBase && span ? span.gap : '') + rendered.xml);
   });
+  for (const group of rowGroups.values()) {
+    if (group.parts.length !== group.slots.length) rowsKept = false;
+    rowsXml[group.at] = closeWrapGroup(group);
+  }
   // Base rows that no row claims are deleted; other base children (not properties or rows) are dropped too.
   if (base) {
     base.spans.forEach((span, index) => {
-      if (span.name === 'w:tr' && !claimedRows.has(index)) {
+      if ((span.name === 'w:tr' || span.name === 'w:sdt') && !claimedRows.has(index)) {
         direct.deleted += 1;
         rowsKept = false;
-      } else if (span.name !== 'w:tr' && span.name !== 'w:tblPr' && span.name !== 'w:tblGrid') {
+      } else if (span.name !== 'w:tr' && span.name !== 'w:sdt' && span.name !== 'w:tblPr' && span.name !== 'w:tblGrid') {
         rowsKept = false;
       }
     });
@@ -844,9 +1007,18 @@ function renderRow(
 ): Rendered {
   const headKept = base !== undefined && row.source?.ooxml?.head === rowHead;
   const trPrSpan = base?.spans.find((span) => span.name === 'w:trPr');
-  // The editor does not model row properties (a row round-trips as its id), so an edit cannot reach `w:trPr`: a base
-  // row keeps its `w:trPr` bytes even when its cells change, and only a new row is written from the IR.
-  const trPr = base && trPrSpan ? spanXml(base.inner, trPrSpan) : headKept ? '' : scope.writer.rowPropsXml(row);
+  // Row settings (header row, do not split, height) are merged into the base `w:trPr`; unchanged settings keep
+  // their bytes. A row without a base is written from the IR.
+  const trPr = !base
+    ? scope.writer.rowPropsXml(row)
+    : headKept
+      ? trPrSpan
+        ? spanXml(base.inner, trPrSpan)
+        : ''
+      : (mergeRowProps(base, trPrSpan, row) ?? scope.writer.rowPropsXml(row));
+  // Table property exceptions (`w:tblPrEx`, written by Word and WPS on many rows) are not modelled either; they keep their bytes.
+  const tblPrExSpan = base?.spans.find((span) => span.name === 'w:tblPrEx');
+  const tblPrEx = base && tblPrExSpan ? spanXml(base.inner, tblPrExSpan) : '';
   const cellContainer: Container = base ? { text: base.inner, spans: base.spans } : { text: '', spans: [] };
   const direct = zeroTally();
   const deep = zeroTally();
@@ -855,8 +1027,32 @@ function renderRow(
   let cellsKept = true;
   let column = 0;
 
+  const cellGroups = new Map<number, WrapGroup>();
   row.cells.forEach((cell, j) => {
     const cellOrigin = cell.source?.ooxml;
+    const wrap = base && cellOrigin ? originSpan(scope, part, cellContainer, cellOrigin, 'w:sdt') : undefined;
+    if (base && wrap) {
+      const at = cellOrigin!.index as number;
+      let group = cellGroups.get(at);
+      if (!group && !claimed.has(at)) {
+        group = openWrapGroup(base.inner, wrap, 'w:tc', cellsXml.length);
+        if (group) {
+          cellGroups.set(at, group);
+          claimed.add(at);
+          cellsXml.push('');
+        }
+      }
+      if (group) {
+        const slot = group.slots[group.parts.length];
+        const cellBase = slot ? elementOf(group.content.inner, slot) : undefined;
+        const rendered = renderCell(scope, part, cellBase, cell, cellHeads[j], grid, column);
+        column += cell.props.gridSpan || 1;
+        absorb({ direct, deep }, rendered, cellBase !== undefined);
+        if (!rendered.kept) group.kept = cellsKept = false;
+        group.parts.push((cellBase && slot ? slot.gap : '') + rendered.xml);
+        return;
+      }
+    }
     let index: number | undefined;
     if (base && cellOrigin) {
       const span = originSpan(scope, part, cellContainer, cellOrigin, 'w:tc');
@@ -876,18 +1072,22 @@ function renderRow(
     if (!rendered.kept) cellsKept = false;
     cellsXml.push((cellBase && span ? span.gap : '') + rendered.xml);
   });
+  for (const group of cellGroups.values()) {
+    if (group.parts.length !== group.slots.length) cellsKept = false;
+    cellsXml[group.at] = closeWrapGroup(group);
+  }
   if (base) {
     base.spans.forEach((span, index) => {
-      if (span.name === 'w:tc' && !claimed.has(index)) {
+      if ((span.name === 'w:tc' || span.name === 'w:sdt') && !claimed.has(index)) {
         direct.deleted += 1;
         cellsKept = false;
-      } else if (span.name !== 'w:tc' && span.name !== 'w:trPr') {
+      } else if (span.name !== 'w:tc' && span.name !== 'w:sdt' && span.name !== 'w:trPr' && span.name !== 'w:tblPrEx') {
         cellsKept = false;
       }
     });
   }
   if (base && headKept && cellsKept) return { xml: base.xml, kept: true, direct: zeroTally(), deep: zeroTally(), paragraph: false };
-  return { xml: `<w:tr>${trPr}${cellsXml.join('')}</w:tr>`, kept: false, direct, deep, paragraph: false };
+  return { xml: `<w:tr>${tblPrEx}${trPr}${cellsXml.join('')}</w:tr>`, kept: false, direct, deep, paragraph: false };
 }
 
 /** Splices a table cell: its properties and its paragraphs and nested blocks. */

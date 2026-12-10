@@ -365,6 +365,14 @@ export function createDefaultRibbon(): RibbonDefinition {
               { command: 'table.deleteTable', size: 'small' },
             ],
           },
+          {
+            id: 'row-settings',
+            label: 'Row',
+            items: [
+              { command: 'table.toggleHeaderRow', kind: 'toggle', size: 'small' },
+              { command: 'table.toggleRowCantSplit', kind: 'toggle', size: 'small' },
+            ],
+          },
         ],
       },
       {

@@ -140,6 +140,30 @@ describe('office ribbon: font selects and highlight', () => {
     expect(markOf(editor, 'highlight')).toBeUndefined();
   });
 
+  it('closes the colour palette on Escape (focus back on its button) and on a press outside it', async () => {
+    const { editor, registry } = setup();
+    select(editor, 1, 6);
+    const wrapper = mount(Ribbon, { props: { registry, editor }, attachTo: document.body });
+    wrappers.push(wrapper);
+    await nextTick();
+    const trigger = () => wrapper.find('button[data-command="format.textHighlight"]');
+    await trigger().trigger('click');
+    expect(wrapper.find('.bb-office-color-popover').exists()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await nextTick();
+    expect(wrapper.find('.bb-office-color-popover').exists()).toBe(false);
+    expect(document.activeElement).toBe(trigger().element);
+
+    await trigger().trigger('click');
+    // A press inside the palette keeps it open; a press elsewhere closes it.
+    wrapper.find('.bb-office-color-popover').element.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await nextTick();
+    expect(wrapper.find('.bb-office-color-popover').exists()).toBe(true);
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await nextTick();
+    expect(wrapper.find('.bb-office-color-popover').exists()).toBe(false);
+  });
+
   it('keeps shading in the Paragraph group under the Shading label', async () => {
     const { editor, registry } = setup();
     const wrapper = mount(Ribbon, { props: { registry, editor } });

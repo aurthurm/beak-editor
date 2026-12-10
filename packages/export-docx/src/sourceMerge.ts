@@ -321,7 +321,7 @@ export function mergeParagraphProps(
   const current = props as Record<string, unknown>;
   const changes: ChildChange[] = [];
   for (const group of PARA_GROUPS) {
-    if (group.keys.every((key) => sameValue(current[key], snapshot[key]))) continue;
+    if (group.keys.every((key) => sameParaValue(key, current[key], snapshot[key]))) continue;
     const subset: ParaProps = {};
     for (const key of group.keys) (subset as Record<string, unknown>)[key] = current[key];
     changes.push({ remove: group.names, add: paragraphPropsInner(subset, { pStyle: subset.styleId }) });
@@ -470,7 +470,10 @@ export function unexportedRunChildren(rPr: string | undefined): string[] {
 export function paragraphPropsChanged(origin: IROoxmlOrigin, props: ParaProps): boolean {
   const snapshot = (origin.paraProps ?? {}) as Record<string, unknown>;
   const current = props as Record<string, unknown>;
-  if (!sameValue(current.numbering, snapshot.numbering)) return true;
+  // `null` is an explicit "no numbering" (w:numId 0). The editor cannot hold it and reads back no value;
+  // the writer puts it back from the origin (see the paragraph writer), so that is not an edit.
+  const numbering = current.numbering === undefined && snapshot.numbering === null ? null : current.numbering;
+  if (!sameValue(numbering, snapshot.numbering)) return true;
   return PARA_GROUPS.some((group) => !group.keys.every((key) => sameParaValue(key, current[key], snapshot[key])));
 }
 

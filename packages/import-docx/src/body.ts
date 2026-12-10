@@ -38,6 +38,7 @@ import type {
 } from '@amusendame/beakblock-ir';
 
 import { addLoss, OOXML_PASSTHROUGH_TYPE, type PartContext } from './context';
+import { inheritedSpacing } from './styles';
 import { anyAttr, child, childrenNamed, kids, onOff, parseXml, rAttr, serializeElement, textOf, wAttr, wNum } from './dom';
 import type { LossCode } from './losses';
 import { mimeForPath, readRelationships, readText, toDataUri } from './package';
@@ -92,6 +93,8 @@ interface InlineState {
   link: IRLink | null;
   /** Imported text pieces of each run, used to build {@link IROoxmlOrigin} run entries. */
   pieces: Map<IRRun, OriginPiece[]>;
+  /** Serialized runs that hold only a floating picture (see {@link IROoxmlOrigin.floats}). */
+  floats?: string[];
 }
 
 /** One imported text segment of a run and the raw `w:rPr` it came from. */
@@ -305,7 +308,10 @@ function numberingFromStyles(styleId: string, styles: StyleSheet): NumberingRef 
 }
 
 function paragraphProps(pPr: Element | null, ctx: PartContext): IRParagraph['props'] {
-  const props = parseParaProps(pPr);
+  // Spacing attributes the paragraph leaves out come from its style (see parseStyles).
+  const pStyle = child(pPr, 'pStyle');
+  const styleId = (pStyle ? wAttr(pStyle, 'val') : null) ?? ctx.shared.defaultParagraphStyle;
+  const props = parseParaProps(pPr, inheritedSpacing(ctx.shared.styles, styleId));
   if (props.numbering === undefined && props.styleId) {
     const inherited = numberingFromStyles(props.styleId, ctx.shared.styles);
     if (inherited !== undefined) props.numbering = inherited ? { ...inherited } : null;
@@ -470,8 +476,31 @@ function drawingResult(drawing: Element, ctx: PartContext): DrawingResult {
 
 function handleDrawing(drawing: Element, ctx: PartContext, st: InlineState): void {
   const result = drawingResult(drawing, ctx);
-  if (result.kind === 'image') emitInline(st, result.image);
-  else st.extras.push(result.block);
+  if (result.kind === 'image') {
+    emitInline(st, result.image);
+    // A floating picture in a run of its own is remembered as written, so splice can put it back unchanged.
+    const run = floatingPictureRun(drawing);
+    (st.floats ??= []).push(run ? withoutRootNamespaces(serializeElement(run)) : '');
+  } else st.extras.push(result.block);
+}
+
+/**
+ * A serialized element without the declarations the serializer adds to its opening tag for the prefixes
+ * splice export declares on the part's root when they are missing (w, r, wp, a, pic). Others are kept.
+ */
+function withoutRootNamespaces(xml: string): string {
+  const end = xml.indexOf('>');
+  return xml.slice(0, end).replace(/\s+xmlns:(w|r|wp|a|pic)="[^"]*"/g, '') + xml.slice(end);
+}
+
+/** The `w:r` that holds `drawing` when the drawing is anchored and the run holds nothing else but its props. */
+function floatingPictureRun(drawing: Element): Element | null {
+  if (kids(drawing)[0]?.localName !== 'anchor') return null;
+  let run: Element | null = drawing.parentElement;
+  while (run && run.localName !== 'r') run = run.parentElement;
+  if (!run) return null;
+  const others = kids(run).filter((item) => item.localName !== 'rPr' && !item.contains(drawing) && item !== drawing);
+  return others.length === 0 ? run : null;
 }
 
 function handleAlternate(ac: Element, ctx: PartContext, st: InlineState): void {
@@ -750,6 +779,11 @@ function paragraphBlocks(p: Element, ctx: PartContext): IRBlock[] {
   }
   for (const image of images) blocks.push({ ...image, type: 'image' } as IRImageBlock);
   blocks.push(...st.extras);
+  // Floating pictures are carried only when every picture of the paragraph is one (see IROoxmlOrigin.floats).
+  const origin = blocks[0]?.type === 'paragraph' ? blocks[0].source?.ooxml : undefined;
+  if (origin && images.length > 0 && st.floats?.length === images.length && st.floats.every(Boolean) && st.extras.length === 0) {
+    origin.floats = st.floats;
+  }
   return blocks;
 }
 
@@ -828,6 +862,22 @@ function tableCell(tc: Element, ctx: PartContext): IRTableCell {
   return { props, blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
 }
 
+/**
+ * Rows of a table or cells of a row, including those wrapped in content controls (`w:sdt` around one or more
+ * `w:tr` or `w:tc`, as repeating sections and cell controls are written). `holder` is the direct child of
+ * `parent` that contains the element: the element itself, or the `w:sdt` that wraps it.
+ */
+function wrappedChildren(parent: Element, local: 'tr' | 'tc'): Array<{ el: Element; holder: Element }> {
+  const out: Array<{ el: Element; holder: Element }> = [];
+  for (const item of kids(parent)) {
+    if (item.localName === local) out.push({ el: item, holder: item });
+    else if (item.localName === 'sdt') {
+      for (const inner of childrenNamed(child(item, 'sdtContent'), local)) out.push({ el: inner, holder: item });
+    }
+  }
+  return out;
+}
+
 function tableRow(tr: Element, ctx: PartContext): IRTableRow {
   const trPr = child(tr, 'trPr');
   const props: IRTableRow['props'] = {};
@@ -836,7 +886,7 @@ function tableRow(tr: Element, ctx: PartContext): IRTableRow {
   if (cant !== undefined) props.cantSplit = cant;
   const height = wNum(child(trPr, 'trHeight'), 'val');
   if (height !== undefined) props.heightTwips = height;
-  return { props, cells: childrenNamed(tr, 'tc').map((tc) => tableCell(tc, ctx)) };
+  return { props, cells: wrappedChildren(tr, 'tc').map(({ el }) => tableCell(el, ctx)) };
 }
 
 function tableBlock(tbl: Element, ctx: PartContext): IRTable {
@@ -848,7 +898,8 @@ function tableBlock(tbl: Element, ctx: PartContext): IRTable {
   const look = tableLook(tblPr);
   if (look) props.look = look;
 
-  const trs = childrenNamed(tbl, 'tr');
+  const wrappedRows = wrappedChildren(tbl, 'tr');
+  const trs = wrappedRows.map(({ el }) => el);
   const rows = trs.map((tr) => tableRow(tr, ctx));
   let grid = childrenNamed(child(tbl, 'tblGrid'), 'gridCol').map((col) => wNum(col, 'w') ?? 0);
 
@@ -866,14 +917,15 @@ function tableBlock(tbl: Element, ctx: PartContext): IRTable {
     row.source = {
       blockType: 'tableRow',
       blockId: ctx.shared.nextId('tr'),
-      ooxml: { part: ctx.partPath, index: kids(tbl).indexOf(tr), packageHash: ctx.shared.packageHash, claims: 1, head: heads.rows[r] },
+      // A row inside a content control points at the control; splice pairs the rows inside it in order.
+      ooxml: { part: ctx.partPath, index: kids(tbl).indexOf(wrappedRows[r].holder), packageHash: ctx.shared.packageHash, claims: 1, head: heads.rows[r] },
     };
-    const tcs = childrenNamed(tr, 'tc');
+    const tcs = wrappedChildren(tr, 'tc');
     row.cells.forEach((cell, c) => {
       cell.source = {
         blockType: 'tableCell',
         blockId: ctx.shared.nextId('tc'),
-        ooxml: { part: ctx.partPath, index: kids(tr).indexOf(tcs[c]), packageHash: ctx.shared.packageHash, claims: 1, head: heads.cells[r]?.[c] },
+        ooxml: { part: ctx.partPath, index: kids(tr).indexOf(tcs[c].holder), packageHash: ctx.shared.packageHash, claims: 1, head: heads.cells[r]?.[c] },
       };
     });
   });

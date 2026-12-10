@@ -93,6 +93,7 @@ export function Ribbon({ registry, editor, ribbon, defaultTab = 'home', onTabCha
   const tick = useEditorTick(editor);
   const baseId = useId();
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState(defaultTab);
   const [openColor, setOpenColor] = useState<string | null>(null);
 
@@ -162,6 +163,31 @@ export function Ribbon({ registry, editor, ribbon, defaultTab = 'home', onTabCha
     };
   }, [activeId]);
 
+  // An open colour popover closes on Escape (focus returns to its button) or on a press outside it.
+  useEffect(() => {
+    if (openColor === null || typeof document === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpenColor(null);
+      const buttons = rootRef.current?.querySelectorAll<HTMLElement>('.bb-office-color-wrap [data-command]') ?? [];
+      [...buttons].find((button) => button.dataset.command === openColor)?.focus();
+    };
+    const onPointerDown = (event: Event) => {
+      const target = event.target as Node | null;
+      const wraps = rootRef.current?.querySelectorAll('.bb-office-color-wrap') ?? [];
+      if (target && [...wraps].some((wrap) => wrap.contains(target))) return;
+      setOpenColor(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [openColor]);
+
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const count = visibleTabs.length;
     if (count === 0) return;
@@ -208,7 +234,7 @@ export function Ribbon({ registry, editor, ribbon, defaultTab = 'home', onTabCha
   };
 
   return (
-    <div className={joinClass('bb-office-ribbon', className)} style={style} data-testid="bb-office-ribbon">
+    <div ref={rootRef} className={joinClass('bb-office-ribbon', className)} style={style} data-testid="bb-office-ribbon">
       <div className="bb-office-ribbon-tabs" role="tablist" aria-label="Ribbon">
         {visibleTabs.map(({ tab }, index) => {
           const selected = tab.id === activeId;

@@ -48,6 +48,7 @@ export const fieldNode: NodeSpec = {
     name: { default: null },
     format: { default: null },
     fallback: { default: null },
+    instr: { default: null },
   },
   parseDOM: [
     {
@@ -59,12 +60,13 @@ export const fieldNode: NodeSpec = {
           name: dom.getAttribute('data-field-name'),
           format: dom.getAttribute('data-field-format'),
           fallback: dom.textContent || null,
+          instr: dom.getAttribute('data-field-instr'),
         };
       },
     },
   ],
   toDOM(node: PMNode): DOMOutputSpec {
-    const { id, fieldType, name, format, fallback } = node.attrs;
+    const { id, fieldType, name, format, fallback, instr } = node.attrs;
     const attrs: Record<string, string> = {
       class: 'beakblock-field',
       'data-field-type': String(fieldType),
@@ -73,6 +75,7 @@ export const fieldNode: NodeSpec = {
     if (id) attrs['data-block-id'] = String(id);
     if (name) attrs['data-field-name'] = String(name);
     if (format) attrs['data-field-format'] = String(format);
+    if (instr) attrs['data-field-instr'] = String(instr);
     return ['span', attrs, String(fallback ?? fieldType)];
   },
 };

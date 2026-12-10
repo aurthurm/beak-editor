@@ -113,6 +113,12 @@ export interface IROoxmlOrigin {
    */
   breaks?: number[];
   /**
+   * Runs holding floating (anchored) pictures, as read from the paragraph. Import turns each into an image
+   * block after the paragraph; when only the paragraph's text or props change and those images are unchanged,
+   * splice export writes these runs back into the paragraph so the pictures keep their position and wrapping.
+   */
+  floats?: string[];
+  /**
    * Index of the element among its parent's element children: the body, header or footer for top-level
    * blocks, the cell or content control for nested blocks, the table for rows and the row for cells.
    */

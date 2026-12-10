@@ -8,7 +8,7 @@
  */
 
 import { child, childrenNamed, kids, onOff, wAttr, wNum } from './dom';
-import type { BorderSpec, ParaProps, RunProps, TabStop } from './model';
+import type { BorderSpec, ParaProps, RunProps, SpacingProps, TabStop } from './model';
 
 /** Converts twips to points. */
 export function twipsToPt(twips: number): number {
@@ -25,8 +25,14 @@ const ALIGN: Record<string, NonNullable<ParaProps['align']>> = {
   distribute: 'justify',
 };
 
-/** Paragraph properties of a `w:pPr` element. Only present values are set. */
-export function parseParaProps(pPr: Element | null | undefined): ParaProps {
+/**
+ * Paragraph properties of a `w:pPr` element. Only present values are set.
+ *
+ * `inherit` is the spacing the paragraph or style gets from its style chain and the document defaults. Word
+ * inherits each `w:spacing` attribute on its own, so a `w:spacing` that sets only `w:after` keeps the inherited
+ * line spacing; without `inherit`, missing attributes read as 0 and single spacing.
+ */
+export function parseParaProps(pPr: Element | null | undefined, inherit?: SpacingProps): ParaProps {
   const out: ParaProps = {};
   if (!pPr) return out;
 
@@ -61,10 +67,10 @@ export function parseParaProps(pPr: Element | null | undefined): ParaProps {
     if (before !== undefined || after !== undefined || line !== undefined) {
       const lineRule = rule === 'exact' || rule === 'atLeast' ? rule : 'auto';
       out.spacing = {
-        beforePt: twipsToPt(before ?? 0),
-        afterPt: twipsToPt(after ?? 0),
-        line: line ?? 240,
-        lineRule,
+        beforePt: before !== undefined ? twipsToPt(before) : inherit?.beforePt ?? 0,
+        afterPt: after !== undefined ? twipsToPt(after) : inherit?.afterPt ?? 0,
+        line: line ?? inherit?.line ?? 240,
+        lineRule: line !== undefined ? lineRule : inherit?.lineRule ?? 'auto',
       };
     }
   }

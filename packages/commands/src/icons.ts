@@ -39,6 +39,8 @@ export const BUILTIN_ICON_PATHS: Readonly<Record<string, string>> = {
   'heading-6': 'M4 12h8M4 18V6M12 18V6M20.5 10h-3.5v8h3a2 2 0 0 0 0-4h-3',
   quote: 'M3 21c3 0 7-1 7-8V5H3v8h4M14 21c3 0 7-1 7-8V5h-7v8h4',
   table: 'M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18',
+  'table-header-row': 'M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18M4 4h16v4H4z',
+  'table-row-lock': 'M3 3h18v18H3zM3 9h18M3 15h18M10 11h4v3h-4zM11 11v-1a1 1 0 0 1 2 0v1',
   'table-x': 'M3 3h18v18H3zM3 9h18M9 3v18M14 13l4 4M18 13l-4 4',
   image: 'M3 3h18v18H3zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3M21 15l-5-5L5 21',
   minus: 'M5 12h14',

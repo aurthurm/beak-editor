@@ -202,8 +202,12 @@ describe('mergeParagraphProps', () => {
   });
 
   it('keeps a paragraph without original pPr working from the generated props', () => {
-    const merged = mergeParagraphProps({ part: 'word/document.xml', paraProps: {} }, { align: 'left' }, NO_EXTRA);
-    expect(merged).toBe('<w:pPr><w:jc w:val="left"/></w:pPr>');
+    const merged = mergeParagraphProps({ part: 'word/document.xml', paraProps: {} }, { align: 'center' }, NO_EXTRA);
+    expect(merged).toBe('<w:pPr><w:jc w:val="center"/></w:pPr>');
+  });
+
+  it('does not write the left alignment the editor gives every paragraph when the original had none', () => {
+    expect(mergeParagraphProps({ part: 'word/document.xml', paraProps: {} }, { align: 'left' }, NO_EXTRA)).toBe('');
   });
 });
 

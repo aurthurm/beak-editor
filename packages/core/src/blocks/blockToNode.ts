@@ -248,6 +248,7 @@ export function inlineContentToNodes(schema: Schema, content: InlineContent[]): 
         name: item.name ?? null,
         format: item.format ?? null,
         fallback: item.fallback ?? null,
+        instr: item.instr ?? null,
       })];
     }
 

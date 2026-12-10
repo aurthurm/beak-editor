@@ -11,6 +11,8 @@ import type { IRDocument, IRInline, IRParagraph, IRSection, IRTable } from '@amu
 
 /** Paragraph properties (IR `ParaProps`). */
 export type ParaProps = IRParagraph['props'];
+/** Paragraph spacing (IR `ParaProps['spacing']`). */
+export type SpacingProps = NonNullable<ParaProps['spacing']>;
 /** Character properties (IR `RunProps`). */
 export type RunProps = Extract<IRInline, { type: 'run' }>['props'];
 /** Page setup of a section. */
